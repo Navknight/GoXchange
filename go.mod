@@ -3,6 +3,7 @@ module github.com/navknight/goxchange
 go 1.26.4
 
 require (
+	github.com/gorilla/websocket v1.5.3
 	google.golang.org/grpc v1.82.1
 	google.golang.org/protobuf v1.36.11
 )
