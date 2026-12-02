@@ -56,3 +56,11 @@ target_link_libraries(bench_book PRIVATE lob_support)
 
 add_executable(bench_engine bench/bench_engine.cpp)
 target_link_libraries(bench_engine PRIVATE lob_support)
+
+set(LOB_HARNESS "" CACHE PATH "matching-engine-benchmark checkout")
+if(LOB_HARNESS)
+  add_library(lob_adapter SHARED bench/harness_adapter.cpp)
+  target_include_directories(lob_adapter PRIVATE ${LOB_HARNESS}/api)
+  target_link_libraries(lob_adapter PRIVATE lob)
+  set_target_properties(lob_adapter PROPERTIES PREFIX "" POSITION_INDEPENDENT_CODE ON)
+endif()
