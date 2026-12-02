@@ -32,3 +32,21 @@ find_package(Threads REQUIRED)
 add_library(lob INTERFACE)
 target_include_directories(lob INTERFACE include)
 target_link_libraries(lob INTERFACE Threads::Threads)
+
+add_library(lob_support INTERFACE)
+target_include_directories(lob_support INTERFACE support)
+target_link_libraries(lob_support INTERFACE lob)
+
+find_package(GTest REQUIRED)
+enable_testing()
+
+add_executable(lob_tests
+  tests/object_pool_test.cpp
+  tests/spsc_queue_test.cpp
+  tests/order_book_test.cpp
+  tests/differential_test.cpp
+  tests/engine_test.cpp)
+target_link_libraries(lob_tests PRIVATE lob_support GTest::gtest_main)
+
+include(GoogleTest)
+gtest_discover_tests(lob_tests DISCOVERY_TIMEOUT 60)
