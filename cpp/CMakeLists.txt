@@ -50,3 +50,9 @@ target_link_libraries(lob_tests PRIVATE lob_support GTest::gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(lob_tests DISCOVERY_TIMEOUT 60)
+
+add_executable(bench_book bench/bench_book.cpp)
+target_link_libraries(bench_book PRIVATE lob_support)
+
+add_executable(bench_engine bench/bench_engine.cpp)
+target_link_libraries(bench_engine PRIVATE lob_support)
