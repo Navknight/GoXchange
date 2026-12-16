@@ -34,15 +34,36 @@ func parseBinanceDecimal(s string, scale int) int64 {
 	return int64(whole)
 }
 
-// submitLevelOrder converts a single [price, quantity] depth level into a
-// synthetic SubmitOrder call. A quantity of "0" means Binance removed that
-// price level entirely; there's nothing meaningful to submit for it.
-func submitLevelOrder(client pb.MatchingEngineServiceClient, symbol string, level [2]string, side pb.Side, traderID string) {
+type levelKey struct {
+	side  pb.Side
+	price int64
+}
+
+type restingLevel struct {
+	id  uint64
+	qty int64
+}
+
+// applyLevel mirrors one [price, quantity] depth entry. Binance sends the new
+// total at that price, so the order we hold there is cancelled and replaced;
+// a quantity of "0" means the level is gone.
+func applyLevel(client pb.MatchingEngineServiceClient, symbol string, level [2]string, side pb.Side, traderID string, live map[levelKey]restingLevel) {
+	price := parseBinanceDecimal(level[0], 8)
 	quantity := parseBinanceDecimal(level[1], 8)
+	key := levelKey{side, price}
+
+	if cur, ok := live[key]; ok {
+		if cur.qty == quantity {
+			return
+		}
+		if _, err := client.CancelOrder(context.Background(), &pb.CancelOrderRequest{OrderId: cur.id, TraderId: traderID}); err != nil {
+			fmt.Println("CancelOrder failed:", err)
+		}
+		delete(live, key)
+	}
 	if quantity == 0 {
 		return
 	}
-	price := parseBinanceDecimal(level[0], 8)
 
 	resp, err := client.SubmitOrder(context.Background(), &pb.SubmitOrderRequest{
 		Price:    price,
@@ -57,8 +78,9 @@ func submitLevelOrder(client pb.MatchingEngineServiceClient, symbol string, leve
 		fmt.Println("SubmitOrder failed:", err)
 		return
 	}
-
-	fmt.Println(resp)
+	if resp.Resting {
+		live[key] = restingLevel{resp.Id, quantity}
+	}
 }
 
 func ReplayBinance(client pb.MatchingEngineServiceClient, symbol string) {
@@ -69,6 +91,7 @@ func ReplayBinance(client pb.MatchingEngineServiceClient, symbol string) {
 		panic("Connection to the binance depth ws failed")
 	}
 
+	live := make(map[levelKey]restingLevel)
 	for {
 		_, p, err := conn.ReadMessage()
 		if err != nil {
@@ -84,10 +107,10 @@ func ReplayBinance(client pb.MatchingEngineServiceClient, symbol string) {
 		}
 
 		for _, bid := range msg.Bids {
-			submitLevelOrder(client, msg.Symbol, bid, pb.Side_SIDE_BUY, binanceReplayBuyTraderID)
+			applyLevel(client, msg.Symbol, bid, pb.Side_SIDE_BUY, binanceReplayBuyTraderID, live)
 		}
 		for _, ask := range msg.Asks {
-			submitLevelOrder(client, msg.Symbol, ask, pb.Side_SIDE_SELL, binanceReplaySellTraderID)
+			applyLevel(client, msg.Symbol, ask, pb.Side_SIDE_SELL, binanceReplaySellTraderID, live)
 		}
 	}
 }

@@ -903,3 +903,44 @@ func TestSelfTradePrevention(t *testing.T) {
 		}
 	})
 }
+
+func submitLimit(ob *OrderBook, trader string, side OrderSide, tif TimeInForce, price, qty int64) ([]*Trade, error, *Order) {
+	o := &Order{TraderID: trader, Price: price, Quantity: qty, Side: side, Type: Limit, Tif: tif}
+	trades, err := ob.SubmitOrder(o)
+	return trades, err, o
+}
+
+func TestFOKStopsAtOwnOrder(t *testing.T) {
+	ob := NewOrderBook("orders")
+	submitLimit(ob, "b", Sell, GTC, 100, 5)
+	submitLimit(ob, "a", Sell, GTC, 100, 5)
+
+	// a's FOK buy for 10 would fill b's 5, then hit a's own order: must kill with no trades.
+	trades, err, _ := submitLimit(ob, "a", Buy, FOK, 100, 10)
+	if !errors.Is(err, ErrInsuffecientLiquidity) {
+		t.Errorf("err = %v, want ErrInsuffecientLiquidity", err)
+	}
+	if len(trades) != 0 {
+		t.Errorf("trades = %d, want 0", len(trades))
+	}
+	if ob.asks[100].TotalQty != 10 {
+		t.Errorf("asks[100].TotalQty = %d, want 10 (untouched)", ob.asks[100].TotalQty)
+	}
+}
+
+func TestModifySelfTradeKeepsOrder(t *testing.T) {
+	ob := NewOrderBook("orders")
+	_, _, bid := submitLimit(ob, "a", Buy, GTC, 100, 10)
+	submitLimit(ob, "a", Sell, GTC, 101, 5)
+
+	_, err := ob.ModifyOrder(bid.ID, "a", 101, 0)
+	if !errors.Is(err, ErrSelfTrade) {
+		t.Fatalf("err = %v, want ErrSelfTrade", err)
+	}
+	if ob.orders[bid.ID] == nil {
+		t.Fatalf("original order lost after failed modify")
+	}
+	if ob.bids[100] == nil || ob.bids[100].TotalQty != 10 {
+		t.Errorf("bids[100] = %+v, want 10 resting at the old price", ob.bids[100])
+	}
+}

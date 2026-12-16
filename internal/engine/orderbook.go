@@ -239,26 +239,36 @@ func (ob *OrderBook) validateOrder(o *Order) bool {
 	return true
 }
 
-func (ob *OrderBook) availableQty(side OrderSide, limitPrice int64) int64 {
-	// availableQty checks liquidity on the OPPOSITE side of the incoming order:
-	// a Buy sweeps asks, a Sell sweeps bids — the reverse of levels(side).
+// availableQty returns how much a limit order can fill on the opposite side,
+// walking best price first and stopping at the trader's own resting order,
+// where matching would stop with a self trade.
+func (ob *OrderBook) availableQty(side OrderSide, limitPrice int64, traderID string) int64 {
 	opposite := Buy
 	if side == Buy {
 		opposite = Sell
 	}
 	plm := ob.levels(opposite)
-	qty := int64(0)
 
-	for price, pl := range plm {
-		switch side {
-		case Sell:
-			if price >= limitPrice {
-				qty += (pl.TotalQty)
+	var prices []int64
+	for price := range plm {
+		if (side == Buy && price <= limitPrice) || (side == Sell && price >= limitPrice) {
+			prices = append(prices, price)
+		}
+	}
+	sort.Slice(prices, func(i, j int) bool {
+		if side == Buy {
+			return prices[i] < prices[j]
+		}
+		return prices[i] > prices[j]
+	})
+
+	qty := int64(0)
+	for _, price := range prices {
+		for o := plm[price].head; o != nil; o = o.next {
+			if o.TraderID == traderID {
+				return qty
 			}
-		case Buy:
-			if price <= limitPrice {
-				qty += (pl.TotalQty)
-			}
+			qty += o.Remaining
 		}
 	}
 
@@ -363,7 +373,7 @@ func (ob *OrderBook) handleSubmitOrder(req submitOrderRequest) {
 				}
 				remaining = req.order.Remaining
 			case FOK:
-				if ob.availableQty(req.order.Side, req.order.Price) >= remaining {
+				if ob.availableQty(req.order.Side, req.order.Price, req.order.TraderID) >= remaining {
 					trades, err = ob.match(req.order)
 					if err != nil {
 						req.reply <- submitOrderResult{trades: trades, err: err}
@@ -549,7 +559,17 @@ func (ob *OrderBook) handleModifyOrder(req modifyOrderRequest) {
 
 	trades, err := ob.match(newO)
 	if err != nil {
-		req.reply <- modifyOrderResult{trades: nil, err: err}
+		// Self trade: put the original order back, less anything that
+		// already filled, so a failed modify never loses the order.
+		filled := newRemaining - newO.Remaining
+		if left := o.Remaining - filled; left > 0 {
+			restored := *o
+			restored.Remaining = left
+			if rerr := ob.restOrder(&restored); rerr != nil {
+				err = rerr
+			}
+		}
+		req.reply <- modifyOrderResult{trades: trades, err: err}
 		return
 	}
 	if newO.Remaining > 0 {
