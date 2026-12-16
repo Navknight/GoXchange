@@ -14,6 +14,7 @@ import (
 type EventPublisher interface {
 	Publish(e publisher.Event)
 	Subscribe() <-chan publisher.Event
+	Unsubscribe(ch <-chan publisher.Event)
 }
 
 type Server struct {
@@ -223,6 +224,7 @@ func (s *Server) Snapshot(ctx context.Context, req *pb.SnapshotRequest) (*pb.Sna
 
 func (s *Server) StreamEvent(req *pb.StreamEventRequest, stream grpc.ServerStreamingServer[pb.StreamEventResponse]) error {
 	sub := s.publisher.Subscribe()
+	defer s.publisher.Unsubscribe(sub)
 
 	for {
 		select {

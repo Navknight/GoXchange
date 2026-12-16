@@ -41,6 +41,17 @@ func (p *Publisher) Subscribe() <-chan Event {
 	return ch
 }
 
+func (p *Publisher) Unsubscribe(ch <-chan Event) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, sub := range p.subscribers {
+		if sub == ch {
+			p.subscribers = append(p.subscribers[:i], p.subscribers[i+1:]...)
+			return
+		}
+	}
+}
+
 func (p *Publisher) Publish(e Event) {
 	p.mu.RLock()
 	for _, sub := range p.subscribers {

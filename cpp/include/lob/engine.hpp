@@ -60,24 +60,31 @@ template <std::size_t InCapacity = (1u << 16),
 class Engine {
   using Outbound = SpscQueue<Event, OutCapacity>;
 
-  static void publish(Outbound &out, const Event &e) noexcept {
-    while (!out.tryPush(e))
+  // Gives up once the engine is stopping, so stop() cannot hang on a full
+  // queue nobody is reading.
+  static void publish(Outbound &out, const std::atomic<bool> &running,
+                      const Event &e) noexcept {
+    while (!out.tryPush(e)) {
+      if (!running.load(std::memory_order_relaxed))
+        return;
       cpuRelax();
+    }
   }
 
   struct Publisher {
     Outbound *out;
+    const std::atomic<bool> *running;
     void onTrade(const Trade &t) noexcept {
       Event e;
       e.type = Event::Type::Trade;
       e.trade = t;
-      publish(*out, e);
+      publish(*out, *running, e);
     }
   };
 
 public:
   explicit Engine(std::uint32_t maxOrders = 1u << 20, int cpu = -1)
-      : book_(maxOrders, Publisher{&out_}), cpu_(cpu) {}
+      : book_(maxOrders, Publisher{&out_, &running_}), cpu_(cpu) {}
 
   ~Engine() { stop(); }
 
@@ -118,7 +125,7 @@ private:
             book_.modify(c.id, c.order.trader, c.newPrice, c.newQuantity);
         break;
       }
-      publish(out_, e);
+      publish(out_, running_, e);
     }
   }
 

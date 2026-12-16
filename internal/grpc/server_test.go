@@ -54,6 +54,8 @@ func (f *fakePublisher) Subscribe() <-chan publisher.Event {
 	return ch
 }
 
+func (f *fakePublisher) Unsubscribe(<-chan publisher.Event) {}
+
 var _ EventPublisher = (*fakePublisher)(nil)
 
 func TestSubmitOrder(t *testing.T) {

@@ -944,3 +944,17 @@ func TestModifySelfTradeKeepsOrder(t *testing.T) {
 		t.Errorf("bids[100] = %+v, want 10 resting at the old price", ob.bids[100])
 	}
 }
+
+func TestCancelFarLevelKeepsBest(t *testing.T) {
+	ob := NewOrderBook("orders")
+	submitLimit(ob, "a", Buy, GTC, 100, 5)
+	_, _, far := submitLimit(ob, "a", Buy, GTC, 90, 5)
+	submitLimit(ob, "a", Sell, GTC, 110, 5)
+
+	if err := ob.CancelOrder(far.ID, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if ob.bestBid != 100 || ob.bestAsk != 110 {
+		t.Errorf("best = %d/%d, want 100/110", ob.bestBid, ob.bestAsk)
+	}
+}

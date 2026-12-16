@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -83,4 +84,17 @@ TEST(Engine, MatchesSingleThreadedRun) {
   }
   Event extra;
   EXPECT_FALSE(engine.tryReceive(extra));
+}
+
+TEST(Engine, StopWithFullOutputQueue) {
+  Engine<64, 4> engine(1024);
+  engine.start();
+  for (int i = 0; i < 16; ++i) {
+    Command c;
+    c.order = {1, Side::Buy, OrderType::Limit, TimeInForce::GTC, 100, 1};
+    while (!engine.trySend(c)) {
+    }
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  engine.stop();
 }

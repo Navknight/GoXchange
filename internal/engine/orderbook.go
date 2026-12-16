@@ -447,7 +447,13 @@ func (ob *OrderBook) removalHelper(o *Order) {
 
 	if pl.OrderCount == 0 {
 		delete(plm, o.Price)
-		ob.recomputeBest(o.Side)
+		best := ob.bestBid
+		if o.Side == Sell {
+			best = ob.bestAsk
+		}
+		if o.Price == best {
+			ob.recomputeBest(o.Side)
+		}
 	}
 }
 
