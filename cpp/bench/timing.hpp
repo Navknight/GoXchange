@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -91,6 +92,83 @@ inline Summary summarize(std::vector<std::uint64_t> &ticks,
   s.p9999 = at(0.9999);
   s.max = static_cast<double>(ticks.back()) / perNs;
   return s;
+}
+
+class Histogram {
+public:
+  static constexpr unsigned kSubBits = 10;
+  static constexpr std::uint64_t kSub = 1u << kSubBits;
+  static constexpr std::size_t kBuckets = kSub + (64 - kSubBits) * (kSub / 2);
+
+  void record(std::uint64_t v) noexcept {
+    ++counts_[index(v)];
+    ++total_;
+    max_ = std::max(max_, v);
+  }
+
+  std::uint64_t count() const noexcept { return total_; }
+  std::uint64_t max() const noexcept { return max_; }
+
+  std::uint64_t percentile(double q) const noexcept {
+    if (total_ == 0)
+      return 0;
+    const auto rank = std::max<std::uint64_t>(
+        1, static_cast<std::uint64_t>(q * static_cast<double>(total_) + 0.5));
+    std::uint64_t seen = 0;
+    for (std::size_t i = 0; i < kBuckets; ++i)
+      if ((seen += counts_[i]) >= rank)
+        return std::min(highest(i), max_);
+    return max_;
+  }
+
+  template <typename F> void forEach(F &&f) const {
+    std::uint64_t seen = 0;
+    for (std::size_t i = 0; i < kBuckets; ++i)
+      if (counts_[i]) {
+        seen += counts_[i];
+        f(std::min(highest(i), max_), seen);
+      }
+  }
+
+private:
+  static std::size_t index(std::uint64_t v) noexcept {
+    if (v < kSub)
+      return static_cast<std::size_t>(v);
+    const unsigned shift = static_cast<unsigned>(std::bit_width(v)) - kSubBits;
+    return static_cast<std::size_t>(kSub + (shift - 1) * (kSub / 2) +
+                                    ((v >> shift) - kSub / 2));
+  }
+
+  static std::uint64_t highest(std::size_t i) noexcept {
+    if (i < kSub)
+      return i;
+    const std::size_t j = i - kSub;
+    const unsigned shift = static_cast<unsigned>(j / (kSub / 2)) + 1;
+    const std::uint64_t sub = kSub / 2 + j % (kSub / 2);
+    return ((sub + 1) << shift) - 1;
+  }
+
+  std::vector<std::uint64_t> counts_ = std::vector<std::uint64_t>(kBuckets);
+  std::uint64_t total_ = 0, max_ = 0;
+};
+
+inline double toNs(std::uint64_t ticks) { return ticks / ticksPerNs(); }
+
+inline void printDistribution(std::FILE *out, const char *title,
+                              const Histogram &h) {
+  std::fprintf(out, "# %s (%llu samples)\n%12s %12s %12s %14s\n", title,
+               static_cast<unsigned long long>(h.count()), "value_ns",
+               "percentile", "total_count", "1/(1-pct)");
+  const double n = static_cast<double>(h.count());
+  h.forEach([&](std::uint64_t v, std::uint64_t seen) {
+    const double p = static_cast<double>(seen) / n;
+    std::fprintf(out, "%12.1f %12.6f %12llu ", toNs(v), p,
+                 static_cast<unsigned long long>(seen));
+    if (seen == h.count())
+      std::fprintf(out, "%14s\n", "inf");
+    else
+      std::fprintf(out, "%14.2f\n", 1.0 / (1.0 - p));
+  });
 }
 
 inline void printLatencyHeader(const char *title) {

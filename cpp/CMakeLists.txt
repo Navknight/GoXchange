@@ -43,6 +43,7 @@ enable_testing()
 add_executable(lob_tests
   tests/object_pool_test.cpp
   tests/spsc_queue_test.cpp
+  tests/mpsc_queue_test.cpp
   tests/order_book_test.cpp
   tests/differential_test.cpp
   tests/engine_test.cpp)
@@ -56,6 +57,9 @@ target_link_libraries(bench_book PRIVATE lob_support)
 
 add_executable(bench_engine bench/bench_engine.cpp)
 target_link_libraries(bench_engine PRIVATE lob_support)
+
+add_executable(bench_queue bench/bench_queue.cpp)
+target_link_libraries(bench_queue PRIVATE lob_support)
 
 set(LOB_HARNESS "" CACHE PATH "matching-engine-benchmark checkout")
 if(LOB_HARNESS)

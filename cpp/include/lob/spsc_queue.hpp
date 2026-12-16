@@ -8,6 +8,11 @@
 namespace lob {
 inline constexpr std::size_t kCacheLine = 64;
 
+// Each index has a single writer. The writer publishes with release and the
+// other side observes with acquire; the owner reads its own index relaxed.
+// headCache_/tailCache_ are the producer's/consumer's last seen copy of the
+// other index, so the shared line is only reloaded when the queue looks
+// full/empty.
 template <typename T, std::size_t Capacity> class SpscQueue {
   static_assert(Capacity >= 2 && (Capacity & (Capacity - 1)) == 0);
   static_assert(std::is_trivially_copyable_v<T>);
