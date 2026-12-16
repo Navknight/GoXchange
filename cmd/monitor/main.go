@@ -19,7 +19,7 @@ const (
 	snapshotLevels     = 10
 	pollInterval       = 1 * time.Second
 	priceHistoryPoints = 60
-	priceScale         = 1e8 // matches parseBinanceDecimal's scale=8 in cmd/replay
+	priceScale         = 1e8 // matches the scale of 8 used by cmd/replay
 )
 
 type snapshotMsg struct {

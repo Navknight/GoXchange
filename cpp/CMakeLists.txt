@@ -46,7 +46,8 @@ add_executable(lob_tests
   tests/mpsc_queue_test.cpp
   tests/order_book_test.cpp
   tests/differential_test.cpp
-  tests/engine_test.cpp)
+  tests/engine_test.cpp
+  tests/replay_test.cpp)
 target_link_libraries(lob_tests PRIVATE lob_support GTest::gtest_main)
 
 include(GoogleTest)

@@ -21,20 +21,6 @@ struct TradeCounter {
   void onTrade(const Trade &) noexcept { ++trades; }
 };
 
-template <typename Book>
-ExecutionReport apply(Book &book, const sim::Op &op, std::vector<OrderId> &ids,
-                      std::size_t i) {
-  if (op.kind == sim::Op::Kind::Submit) {
-    const ExecutionReport r = book.submit(op.order);
-    ids[i] = r.id;
-    return r;
-  }
-  if (op.kind == sim::Op::Kind::Cancel)
-    return book.cancel(ids[op.target], op.order.trader);
-  return book.modify(ids[op.target], op.order.trader, op.newPrice,
-                     op.newQuantity);
-}
-
 double seconds(std::chrono::steady_clock::time_point since) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - since)
       .count();

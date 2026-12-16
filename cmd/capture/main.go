@@ -17,11 +17,11 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/navknight/goxchange/internal/decimal"
 )
 
 type depthEvent struct {
@@ -49,11 +49,9 @@ type snapshot struct {
 }
 
 func scaled(s string) int64 {
-	whole, frac, _ := strings.Cut(s, ".")
-	frac = (frac + "00000000")[:8]
-	v, err := strconv.ParseInt(whole+frac, 10, 64)
+	v, err := decimal.Scaled(s, 8)
 	if err != nil {
-		log.Fatalf("bad decimal %q", s)
+		log.Panic(err)
 	}
 	return v
 }
@@ -65,6 +63,12 @@ func levels(w io.Writer, kind string, side string, ls [][2]string) {
 }
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	symbol := flag.String("symbol", "btcusdt", "spot symbol")
 	dur := flag.Duration("dur", 5*time.Minute, "capture length")
 	out := flag.String("out", "depth.txt", "output file")
@@ -73,26 +77,28 @@ func main() {
 	url := fmt.Sprintf("wss://stream.binance.com:9443/stream?streams=%[1]s@depth@100ms/%[1]s@trade", *symbol)
 	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer conn.Close()
 
-	resp, err := http.Get("https://api.binance.com/api/v3/depth?limit=1000&symbol=" + strings.ToUpper(*symbol))
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Get("https://api.binance.com/api/v3/depth?limit=1000&symbol=" + strings.ToUpper(*symbol))
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	var snap snapshot
 	err = json.NewDecoder(resp.Body).Decode(&snap)
 	resp.Body.Close()
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	f, err := os.Create(*out)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
+	defer f.Close()
 	w := bufio.NewWriter(f)
+	defer w.Flush() // keep what was recorded even if the stream drops
 	levels(w, "S", "B", snap.Bids)
 	levels(w, "S", "A", snap.Asks)
 
@@ -101,7 +107,7 @@ func main() {
 	for time.Now().Before(deadline) {
 		_, p, err := conn.ReadMessage()
 		if err != nil {
-			log.Fatal(err)
+			return fmt.Errorf("stream ended early: %w", err)
 		}
 		var env envelope
 		if json.Unmarshal(p, &env) != nil {
@@ -128,7 +134,6 @@ func main() {
 		levels(w, "L", "A", d.Asks)
 		depthMsgs++
 	}
-	w.Flush()
-	f.Close()
 	log.Printf("wrote %s: %d depth messages, %d trades", *out, depthMsgs, trades)
+	return nil
 }

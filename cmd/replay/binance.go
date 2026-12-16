@@ -4,10 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/gorilla/websocket"
+	"github.com/navknight/goxchange/internal/decimal"
 	pb "github.com/navknight/goxchange/proto/engine"
 )
 
@@ -24,16 +23,6 @@ type binanceDepthMessage struct {
 	Asks   [][2]string `json:"a"`
 }
 
-func parseBinanceDecimal(s string, scale int) int64 {
-	parts := strings.Split(s, ".")
-
-	parts[1] = parts[1] + strings.Repeat("0", scale-len(parts[1]))
-
-	whole, _ := strconv.Atoi(strings.Join(parts, ""))
-
-	return int64(whole)
-}
-
 type levelKey struct {
 	side  pb.Side
 	price int64
@@ -48,8 +37,12 @@ type restingLevel struct {
 // total at that price, so the order we hold there is cancelled and replaced;
 // a quantity of "0" means the level is gone.
 func applyLevel(client pb.MatchingEngineServiceClient, symbol string, level [2]string, side pb.Side, traderID string, live map[levelKey]restingLevel) {
-	price := parseBinanceDecimal(level[0], 8)
-	quantity := parseBinanceDecimal(level[1], 8)
+	price, perr := decimal.Scaled(level[0], 8)
+	quantity, qerr := decimal.Scaled(level[1], 8)
+	if perr != nil || qerr != nil {
+		fmt.Println("skipping bad level:", level)
+		return
+	}
 	key := levelKey{side, price}
 
 	if cur, ok := live[key]; ok {

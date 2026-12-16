@@ -152,4 +152,18 @@ inline std::vector<Command> toCommands(const std::vector<Op> &ops,
   return commands;
 }
 
+template <typename Book>
+ExecutionReport apply(Book &book, const Op &op, std::vector<OrderId> &ids,
+                      std::size_t i) {
+  if (op.kind == Op::Kind::Submit) {
+    const ExecutionReport r = book.submit(op.order);
+    ids[i] = r.id;
+    return r;
+  }
+  if (op.kind == Op::Kind::Cancel)
+    return book.cancel(ids[op.target], op.order.trader);
+  return book.modify(ids[op.target], op.order.trader, op.newPrice,
+                     op.newQuantity);
+}
+
 }

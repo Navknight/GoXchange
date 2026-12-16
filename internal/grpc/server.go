@@ -242,7 +242,7 @@ func (s *Server) StreamEvent(req *pb.StreamEventRequest, stream grpc.ServerStrea
 					Payload: &pb.StreamEventResponse_Snapshot{Snapshot: toProtoSnapshotResponse(e.Snapshot)},
 				}
 			default:
-				// L1Event and anything else: not published yet, nothing to forward.
+				// unknown event type: nothing to forward.
 				continue
 			}
 

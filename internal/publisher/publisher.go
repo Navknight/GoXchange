@@ -16,12 +16,6 @@ type TradeEvent struct {
 
 func (TradeEvent) isEvent() {}
 
-type L1Event struct {
-	BestBid, BestAsk engine.PriceLevelSnapshot
-}
-
-func (L1Event) isEvent() {}
-
 type L2Event struct {
 	Snapshot engine.BookSnapshot
 }
