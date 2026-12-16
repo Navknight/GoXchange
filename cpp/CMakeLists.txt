@@ -58,6 +58,9 @@ target_link_libraries(bench_book PRIVATE lob_support)
 add_executable(bench_engine bench/bench_engine.cpp)
 target_link_libraries(bench_engine PRIVATE lob_support)
 
+add_executable(bench_replay bench/bench_replay.cpp)
+target_link_libraries(bench_replay PRIVATE lob_support)
+
 add_executable(bench_queue bench/bench_queue.cpp)
 target_link_libraries(bench_queue PRIVATE lob_support)
 

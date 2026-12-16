@@ -3,3 +3,4 @@ GO_NOTES.md
 schema.yaml
 DESIGN_DECISIONS.md
 *.test
+cpp/data/
