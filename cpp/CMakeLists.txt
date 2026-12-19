@@ -47,7 +47,9 @@ add_executable(lob_tests
   tests/order_book_test.cpp
   tests/differential_test.cpp
   tests/engine_test.cpp
-  tests/replay_test.cpp)
+  tests/replay_test.cpp
+  tests/itch_parser_test.cpp
+  tests/itch_book_test.cpp)
 target_link_libraries(lob_tests PRIVATE lob_support GTest::gtest_main)
 
 include(GoogleTest)
@@ -64,6 +66,13 @@ target_link_libraries(bench_replay PRIVATE lob_support)
 
 add_executable(bench_queue bench/bench_queue.cpp)
 target_link_libraries(bench_queue PRIVATE lob_support)
+
+add_executable(itch_replay tools/itch_replay.cpp)
+target_include_directories(itch_replay PRIVATE bench)
+target_link_libraries(itch_replay PRIVATE lob)
+
+add_executable(itch_synth tools/itch_synth.cpp)
+target_link_libraries(itch_synth PRIVATE lob_support)
 
 set(LOB_HARNESS "" CACHE PATH "matching-engine-benchmark checkout")
 if(LOB_HARNESS)
