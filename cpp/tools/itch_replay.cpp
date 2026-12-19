@@ -12,10 +12,15 @@
 //   3. Latency: fresh books, every message bracketed by lfence+rdtsc (the
 //      repo's bench::nowFenced), the timer's own cost (bench::timerOverhead)
 //      subtracted, recorded in bench::Histogram, overall and per type.
+//   4. --pipeline: the same batch-timed replay with two threads, a reader on
+//      --reader-core that decodes and pushes each message through a
+//      lob::SpscQueue, and the book builder on --core (itch/pipeline.hpp).
+//      Its stats must equal the single-threaded pass exactly.
 // Run pinned (--core, default 2), as with the repo's other benchmarks.
 
 #include "itch/book_builder.hpp"
 #include "itch/itch.hpp"
+#include "itch/pipeline.hpp"
 #include "lob/engine.hpp" // pinThisThread
 #include "perf_counters.hpp"
 #include "timing.hpp"
@@ -49,6 +54,7 @@ void usage() {
   std::fprintf(stderr,
                "usage: itch_replay <file> [--symbols N] [--limit-msgs M]\n"
                "                   [--core C] [--passes P] [--no-latency]\n"
+               "                   [--pipeline [--reader-core R]]\n"
                "       itch_replay --gunzip-hint\n"
                "  --symbols N     build books only for the N most active "
                "symbols (by adds); default all\n"
@@ -56,7 +62,11 @@ void usage() {
                "  --core C        pin to core C (default 2, -1 = no pinning)\n"
                "  --passes P      throughput passes, best reported (default "
                "3)\n"
-               "  --no-latency    skip the per-message latency pass\n");
+               "  --no-latency    skip the per-message latency pass\n"
+               "  --pipeline      also time the two-thread replay (reader "
+               "thread + book thread)\n"
+               "  --reader-core R pin the pipeline's reader to core R "
+               "(default 4)\n");
 }
 
 struct Mapped {
@@ -128,8 +138,8 @@ int main(int argc, char **argv) {
   const char *path = nullptr;
   std::size_t symbols = 0;
   std::size_t limit = ~std::size_t{0};
-  int core = 2, passes = 3;
-  bool latency = true;
+  int core = 2, readerCore = 4, passes = 3;
+  bool latency = true, pipeline = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto value = [&]() -> const char * {
@@ -152,6 +162,10 @@ int main(int argc, char **argv) {
       passes = std::max(1, std::atoi(value()));
     } else if (a == "--no-latency") {
       latency = false;
+    } else if (a == "--pipeline") {
+      pipeline = true;
+    } else if (a == "--reader-core") {
+      readerCore = std::atoi(value());
     } else if (a == "-h" || a == "--help") {
       usage();
       return 0;
@@ -310,6 +324,40 @@ int main(int argc, char **argv) {
                   bench::toNs(h.percentile(0.999)), bench::toNs(h.max()));
     }
     std::printf("(p50 values are near the timer's resolution; see README)\n");
+  }
+
+  // ---- 4. pipeline: reader thread -> SPSC queue -> book thread -----------
+  if (pipeline) {
+    double bestPipe = 1e300;
+    bool parity = true;
+    for (int p = 0; p < passes; ++p) {
+      builder.reset();
+      builder = std::make_unique<itch::BookBuilder>(plan);
+      const auto t0 = std::chrono::steady_clock::now();
+      const itch::PipelineResult res =
+          itch::runPipeline(file.data, file.size, *builder, readerCore, limit);
+      const auto t1 = std::chrono::steady_clock::now();
+      if (res.error != itch::Error::None) {
+        std::fprintf(stderr, "pipeline: parse error at byte offset %zu: %s\n",
+                     res.offset, itch::describe(res.error));
+        return 3;
+      }
+      bestPipe =
+          std::min(bestPipe, std::chrono::duration<double>(t1 - t0).count());
+      parity &= res.messages == scanned && builder->stats() == stats &&
+                builder->liveOrders() == live;
+    }
+    std::printf("pipeline (reader core %d -> SPSC queue -> book core %d, best "
+                "of %d): %.3f s, %.2f M msgs/s, %.1f ns/msg mean, %.2fx the "
+                "single-threaded replay\n",
+                readerCore, core, passes, bestPipe, n / bestPipe / 1e6,
+                bestPipe * 1e9 / n, best / bestPipe);
+    std::printf("pipeline parity with single-threaded replay (message counts, "
+                "anomalies, executed shares, best bid/ask changes, live "
+                "orders): %s\n",
+                parity ? "identical" : "MISMATCH");
+    if (!parity)
+      return 4;
   }
 
   // ---- memory --------------------------------------------------------------

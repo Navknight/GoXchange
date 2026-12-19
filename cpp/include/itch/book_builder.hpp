@@ -159,6 +159,7 @@ struct Stats {
   std::uint64_t total() const {
     return std::accumulate(byType.begin(), byType.end(), std::uint64_t{0});
   }
+  bool operator==(const Stats &) const = default;
 };
 
 class BookBuilder {

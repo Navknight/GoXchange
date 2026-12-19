@@ -1,5 +1,6 @@
 #include "itch/book_builder.hpp"
 #include "itch/itch.hpp"
+#include "itch/pipeline.hpp"
 #include "itch_synth.hpp"
 
 #include <gtest/gtest.h>
@@ -407,4 +408,40 @@ TEST(ItchPlan, PeakLiveOrdersAndTopSymbols) {
   EXPECT_EQ(top.capacity[1], 2u);
   EXPECT_EQ(top.capacity[2], 0u);
   EXPECT_EQ(top.maxLiveOrders, 2u);
+}
+
+// The threaded replay must give exactly the single-threaded result. A tiny
+// queue makes the reader hit the full path and the book thread the empty
+// path all the time.
+TEST(ItchPipeline, MatchesSingleThreadedReplay) {
+  const synth::Config cfg{.symbols = 40, .messages = 200'000, .seed = 7};
+  const synth::Stream st = synth::generate(cfg);
+  PlanScan scan;
+  Reader pr(st.bytes.data(), st.bytes.size());
+  pr.run(scan);
+
+  BookBuilder direct(scan.plan());
+  Reader r(st.bytes.data(), st.bytes.size());
+  r.run(direct);
+
+  BookBuilder piped(scan.plan());
+  const PipelineResult res =
+      runPipeline<8>(st.bytes.data(), st.bytes.size(), piped, -1);
+  EXPECT_EQ(res.messages, st.messages);
+  EXPECT_EQ(res.error, Error::None);
+  EXPECT_EQ(piped.stats(), direct.stats());
+  EXPECT_EQ(piped.liveOrders(), direct.liveOrders());
+  expectSameBooks(piped, NaiveReference(st.bytes),
+                  static_cast<std::uint16_t>(cfg.symbols));
+
+  // A truncated tail stops both paths at the same frame with the same error.
+  BookBuilder cut(scan.plan());
+  const PipelineResult bad =
+      runPipeline<8>(st.bytes.data(), st.bytes.size() - 1, cut, -1);
+  Reader rc(st.bytes.data(), st.bytes.size() - 1);
+  BookBuilder cutDirect(scan.plan());
+  EXPECT_EQ(bad.messages, rc.run(cutDirect));
+  EXPECT_EQ(bad.error, rc.error());
+  EXPECT_EQ(bad.offset, rc.offset());
+  EXPECT_EQ(cut.stats(), cutDirect.stats());
 }
