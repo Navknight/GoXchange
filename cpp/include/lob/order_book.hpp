@@ -169,6 +169,45 @@ public:
                                 : execute<Side::Sell>(o, true);
   }
 
+  // Feed-handler hooks (used by itch::BookBuilder). A market-data feed reports
+  // the exchange's book after the exchange has already matched, so a mirrored
+  // add must rest as-is and never trade against the other side, and an
+  // execution or partial cancel shrinks a resting order without moving it.
+
+  // Rests a limit order at the back of its price level without matching.
+  ExecutionReport rest(const OrderRequest &req) {
+    if (req.quantity <= 0)
+      return rejected(kInvalidOrderId, Reason::InvalidQuantity);
+    if (req.price <= 0)
+      return rejected(kInvalidOrderId, Reason::InvalidPrice);
+    Order *o = acquire(req, req.price);
+    if (!o)
+      return rejected(kInvalidOrderId, Reason::BookFull);
+    if (req.side == Side::Buy)
+      bids_.findOrCreate(o->price, levels_)->pushBack(o);
+    else
+      asks_.findOrCreate(o->price, levels_)->pushBack(o);
+    return {o->id, OrderStatus::Resting, Reason::None, 0, o->remaining};
+  }
+
+  // Takes `quantity` off a resting order in place (queue position kept) and
+  // removes the order when nothing is left. Rejects more than what remains.
+  ExecutionReport reduce(OrderId id, Qty quantity) {
+    Order *o = lookup(id);
+    if (!o)
+      return rejected(id, Reason::UnknownOrder);
+    if (quantity <= 0 || quantity > o->remaining)
+      return rejected(id, Reason::InvalidQuantity);
+    if (quantity == o->remaining) {
+      unlink(o);
+      release(o);
+      return {id, OrderStatus::Cancelled, Reason::None, 0, 0};
+    }
+    o->remaining -= quantity;
+    o->level->quantity -= quantity;
+    return {id, OrderStatus::Resting, Reason::None, 0, o->remaining};
+  }
+
   std::optional<Price> bestBid() const noexcept {
     return bids_.empty() ? std::nullopt : std::optional{bids_.best()->price};
   }
