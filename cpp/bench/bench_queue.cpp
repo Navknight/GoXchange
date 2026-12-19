@@ -8,12 +8,22 @@
 #define LOB_HAVE_RIGTORP 1
 #endif
 
+#if __has_include(<boost/lockfree/spsc_queue.hpp>)
+#include <boost/lockfree/queue.hpp>
+#include <boost/lockfree/spsc_queue.hpp>
+#define LOB_HAVE_BOOST 1
+// Boost 1.92's freelist trips this warning in its own code when inlined.
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
+
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <mutex>
+#include <queue>
 #include <string>
 #include <thread>
 #include <vector>
@@ -72,6 +82,47 @@ private:
   std::deque<T> q_;
 };
 
+// The usual blocking baseline: std::queue behind a mutex, with condition
+// variables so an idle side sleeps instead of spinning.
+template <typename T, std::size_t Capacity> class CondvarQueue {
+public:
+  void blockingPush(const T &value) {
+    {
+      std::unique_lock lock(m_);
+      notFull_.wait(lock, [&] { return q_.size() < Capacity; });
+      q_.push(value);
+    }
+    notEmpty_.notify_one();
+  }
+  void blockingPop(T &out) {
+    {
+      std::unique_lock lock(m_);
+      notEmpty_.wait(lock, [&] { return !q_.empty(); });
+      out = q_.front();
+      q_.pop();
+    }
+    notFull_.notify_one();
+  }
+
+private:
+  std::mutex m_;
+  std::condition_variable notEmpty_, notFull_;
+  std::queue<T> q_;
+};
+
+#ifdef LOB_HAVE_BOOST
+template <typename BoostQueue> class BoostAdapter {
+public:
+  bool tryPush(const typename BoostQueue::value_type &value) {
+    return q_.push(value);
+  }
+  bool tryPop(typename BoostQueue::value_type &out) { return q_.pop(out); }
+
+private:
+  BoostQueue q_;
+};
+#endif
+
 #ifdef LOB_HAVE_RIGTORP
 template <typename T, std::size_t Capacity> class RigtorpQueue {
 public:
@@ -95,6 +146,22 @@ constexpr std::size_t kCap = 1024;
 constexpr int kConsumerCpu = 2;
 constexpr int kProducerCpu = 4;
 
+// Lock-free queues spin on try*, the condvar queue blocks.
+template <typename Q, typename T> void push(Q &q, const T &v) {
+  if constexpr (requires { q.blockingPush(v); })
+    q.blockingPush(v);
+  else
+    while (!q.tryPush(v))
+      cpuRelax();
+}
+template <typename Q, typename T> void pop(Q &q, T &v) {
+  if constexpr (requires { q.blockingPop(v); })
+    q.blockingPop(v);
+  else
+    while (!q.tryPop(v)) {
+    }
+}
+
 template <typename Q>
 double throughput(std::uint64_t total, int producers) {
   Q q;
@@ -108,8 +175,7 @@ double throughput(std::uint64_t total, int producers) {
       while (ready.load() <= producers)
         cpuRelax();
       for (std::uint64_t i = 0; i < each; ++i)
-        while (!q.tryPush(i))
-          cpuRelax();
+        push(q, i);
     });
   pinThisThread(kConsumerCpu);
   while (ready.load() < producers)
@@ -117,9 +183,8 @@ double throughput(std::uint64_t total, int producers) {
   const auto start = std::chrono::steady_clock::now();
   ready.fetch_add(1);
   std::uint64_t v = 0;
-  for (std::uint64_t got = 0; got < each * producers;)
-    if (q.tryPop(v))
-      ++got;
+  for (std::uint64_t got = 0; got < each * producers; ++got)
+    pop(q, v);
   const double secs =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
           .count();
@@ -139,8 +204,7 @@ template <typename Q> bench::Summary latency(std::uint64_t samples) {
       cpuRelax();
     for (std::uint64_t i = 0; i < samples; ++i) {
       const std::uint64_t t = bench::now();
-      while (!q.tryPush(t))
-        cpuRelax();
+      push(q, t);
       const std::uint64_t until = t + 2000;
       while (bench::now() < until)
         cpuRelax();
@@ -150,10 +214,35 @@ template <typename Q> bench::Summary latency(std::uint64_t samples) {
   std::vector<std::uint64_t> ticks;
   ticks.reserve(samples);
   go.store(true, std::memory_order_release);
-  for (std::uint64_t v; ticks.size() < samples;)
-    if (q.tryPop(v))
-      ticks.push_back(bench::now() - v);
+  for (std::uint64_t v; ticks.size() < samples;) {
+    pop(q, v);
+    ticks.push_back(bench::now() - v);
+  }
   producer.join();
+  return bench::summarize(ticks);
+}
+
+// Round trip: the stamp goes out on one queue, the echo thread sends it back
+// on a second queue of the same type, and the stamping thread reads the clock
+// again. One clock, so no cross-core TSC assumption.
+template <typename Q> bench::Summary roundTrip(std::uint64_t samples) {
+  Q ping, pong;
+  std::thread echo([&] {
+    pinThisThread(kProducerCpu);
+    for (std::uint64_t i = 0, v; i < samples; ++i) {
+      pop(ping, v);
+      push(pong, v);
+    }
+  });
+  pinThisThread(kConsumerCpu);
+  std::vector<std::uint64_t> ticks;
+  ticks.reserve(samples);
+  for (std::uint64_t i = 0, v; i < samples; ++i) {
+    push(ping, bench::now());
+    pop(pong, v);
+    ticks.push_back(bench::now() - v);
+  }
+  echo.join();
   return bench::summarize(ticks);
 }
 
@@ -161,11 +250,12 @@ template <typename Q>
 void run(const std::string &name, std::uint64_t total, std::uint64_t samples,
          int producers = 1) {
   const double mops = throughput<Q>(total, producers);
-  std::printf("%-28s %8.1f Mops/s", name.c_str(), mops);
+  std::printf("%-26s %3d %9.1f", name.c_str(), producers, mops);
   if (producers == 1) {
-    const bench::Summary s = latency<Q>(samples);
-    std::printf("   latency ns: p50 %6.1f  p99 %6.1f  p99.9 %7.1f", s.p50,
-                s.p99, s.p999);
+    const bench::Summary o = latency<Q>(samples);
+    const bench::Summary r = roundTrip<Q>(samples);
+    std::printf("  %7.1f %7.1f %8.1f  %7.1f %7.1f %8.1f", o.p50, o.p99,
+                o.p999, r.p50, r.p99, r.p999);
   }
   std::printf("\n");
 }
@@ -178,12 +268,37 @@ int main(int argc, char **argv) {
   const std::uint64_t samples =
       argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 100'000;
   using T = std::uint64_t;
+  std::printf("producer cores %d,%d,..., consumer core %d, capacity %zu, "
+              "%llu items per throughput run, %llu latency samples\n",
+              kProducerCpu, kProducerCpu + 2, kConsumerCpu, kCap,
+              static_cast<unsigned long long>(total),
+              static_cast<unsigned long long>(samples));
+  std::printf("%-26s %3s %9s  %25s  %25s\n", "", "", "", "one-way ns",
+              "round trip ns");
+  std::printf("%-26s %3s %9s  %7s %7s %8s  %7s %7s %8s\n", "queue", "P",
+              "Mops/s", "p50", "p99", "p99.9", "p50", "p99", "p99.9");
   run<SpscQueue<T, kCap>>("SpscQueue", total, samples);
   run<UnpaddedSpsc<T, kCap>>("unpadded spsc", total, samples);
-  run<MutexQueue<T, kCap>>("mutex+deque", total, samples);
+  run<MutexQueue<T, kCap>>("mutex+deque (spin)", total, samples);
+  run<CondvarQueue<T, kCap>>("mutex+condvar std::queue", total, samples);
+#ifdef LOB_HAVE_BOOST
+  run<BoostAdapter<boost::lockfree::spsc_queue<
+      T, boost::lockfree::capacity<kCap>>>>("boost spsc_queue", total,
+                                            samples);
+#endif
 #ifdef LOB_HAVE_RIGTORP
   run<RigtorpQueue<T, kCap>>("rigtorp SPSCQueue", total, samples);
 #endif
-  run<MpscQueue<T, kCap>>("MpscQueue 1P", total, samples);
-  run<MpscQueue<T, kCap>>("MpscQueue 4P", total, samples, 4);
+  run<MpscQueue<T, kCap>>("MpscQueue", total, samples);
+#ifdef LOB_HAVE_BOOST
+  run<BoostAdapter<boost::lockfree::queue<T, boost::lockfree::capacity<kCap>>>>(
+      "boost lockfree::queue", total, samples);
+#endif
+  run<MpscQueue<T, kCap>>("MpscQueue", total, samples, 4);
+  run<MutexQueue<T, kCap>>("mutex+deque (spin)", total, samples, 4);
+  run<CondvarQueue<T, kCap>>("mutex+condvar std::queue", total, samples, 4);
+#ifdef LOB_HAVE_BOOST
+  run<BoostAdapter<boost::lockfree::queue<T, boost::lockfree::capacity<kCap>>>>(
+      "boost lockfree::queue", total, samples, 4);
+#endif
 }
