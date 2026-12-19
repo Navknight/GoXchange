@@ -242,10 +242,9 @@ public:
       ++stats_.unknownRef;
       return;
     }
-    if (m.newRef != m.oldRef && refs_.find(m.newRef)) {
-      ++stats_.duplicateRef;
-      return;
-    }
+    // The spec says the original order is gone after a U whatever happens to
+    // the new one, so it is removed first; add() then counts a colliding
+    // new reference as a duplicate.
     const lob::Side side = old->side; // read before cancel frees the slot
     b->cancel(e->id, kTrader);
     refs_.erase(m.oldRef);
@@ -311,30 +310,31 @@ private:
 
   void execute(Book &b, std::uint16_t locate, std::uint64_t ref,
                std::uint32_t shares) {
-    stats_.executedShares += shares;
-    shrink(b, locate, ref, shares);
+    stats_.executedShares += shrink(b, locate, ref, shares);
   }
 
   // Takes `shares` off an order; removes it (and its map entry) at zero.
   // More shares than remain is a feed inconsistency: counted, and the order
   // is removed, since the exchange clearly no longer has it resting.
-  void shrink(Book &b, std::uint16_t locate, std::uint64_t ref,
-              std::uint32_t shares) {
+  // Returns the shares actually taken off the book.
+  std::uint32_t shrink(Book &b, std::uint16_t locate, std::uint64_t ref,
+                       std::uint32_t shares) {
     const Entry *e = entry(locate, ref);
     const lob::Order *o = e ? b.find(e->id) : nullptr;
     if (!o) {
       ++stats_.unknownRef;
-      return;
+      return 0;
     }
     if (shares > o->remaining) {
       ++stats_.overfill;
       shares = static_cast<std::uint32_t>(o->remaining);
     }
     if (shares == 0)
-      return;
+      return 0;
     if (b.reduce(e->id, shares).status == lob::OrderStatus::Cancelled)
       refs_.erase(ref);
     updateBbo(b, locate);
+    return shares;
   }
 
   // Best bid/offer is O(1) on lob::OrderBook (best level is the back of a

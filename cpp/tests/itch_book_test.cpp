@@ -333,7 +333,8 @@ TEST(ItchBook, DuplicateOverfillUntrackedAndFull) {
   f.add(1, 11, 'B', 100, 0);       // zero price: book rejects
   f.add(1, 12, 'B', 100, 990000);
   f.replace(1, 12, 10, 50, 990000); // new ref collides with a live one
-  f.exec(1, 12, 150);               // more than the 100 resting
+  f.add(1, 13, 'B', 100, 980000);
+  f.exec(1, 13, 150);               // more than the 100 resting
   f.add(3, 30, 'B', 100, 1000000);  // locate 3 has no book in this plan
   BookBuilder b = f.run();
   const Stats &s = b.stats();
@@ -341,7 +342,10 @@ TEST(ItchBook, DuplicateOverfillUntrackedAndFull) {
   EXPECT_EQ(s.rejected, 1u);
   EXPECT_EQ(s.overfill, 1u);
   EXPECT_EQ(s.untracked, 1u);
-  EXPECT_EQ(b.order(1, 12), nullptr); // overfilled order removed
+  EXPECT_EQ(s.unknownRef, 0u);
+  EXPECT_EQ(b.order(1, 12), nullptr); // replaced away despite the collision
+  EXPECT_EQ(b.order(1, 13), nullptr); // overfilled order removed
+  EXPECT_EQ(b.order(1, 10)->side, lob::Side::Buy); // the live ref 10 untouched
   EXPECT_EQ(b.liveOrders(), 1u);
 
   Feed g; // a book sized for one order rejects the second
@@ -350,6 +354,35 @@ TEST(ItchBook, DuplicateOverfillUntrackedAndFull) {
   BookBuilder small = g.run(Plan::uniform(1, 1, 8));
   EXPECT_EQ(small.stats().rejected, 1u);
   EXPECT_EQ(small.liveOrders(), 1u);
+}
+
+// Regression: a U whose new reference was already live used to leave the
+// original order resting. The spec says the original is removed regardless,
+// and PlanScan already removed it, so the two disagreed.
+TEST(ItchBook, ReplaceWithCollidingNewRefStillRemovesOriginal) {
+  Feed f;
+  f.add(1, 10, 'B', 100, 1000000);
+  f.add(1, 12, 'B', 200, 990000);
+  f.replace(1, 12, 10, 50, 995000);
+  BookBuilder b = f.run();
+  EXPECT_EQ(b.order(1, 12), nullptr);
+  EXPECT_EQ(b.order(1, 10)->remaining, 100); // the existing ref 10 is kept
+  EXPECT_EQ(b.stats().duplicateRef, 1u);
+  EXPECT_EQ(b.bookFor(1)->orderCount(), 1u);
+  EXPECT_EQ(b.bbo(1), (Bbo{1000000, 0}));
+}
+
+// Regression: executed shares used to count the requested shares, including
+// executions of unknown references and the excess of an overfill.
+TEST(ItchBook, ExecutedSharesCountsOnlySharesTakenOff) {
+  Feed f;
+  f.add(1, 10, 'B', 100, 1000000);
+  f.exec(1, 99, 40);  // unknown reference
+  f.exec(1, 10, 150); // overfill: only 100 rest
+  BookBuilder b = f.run();
+  EXPECT_EQ(b.stats().unknownRef, 1u);
+  EXPECT_EQ(b.stats().overfill, 1u);
+  EXPECT_EQ(b.stats().executedShares, 100u);
 }
 
 TEST(ItchPlan, PeakLiveOrdersAndTopSymbols) {
