@@ -35,7 +35,7 @@ Each benchmark says what it times. Latencies are one call into the book, bracket
 |---|---|
 | `./build/bench_book [ops] [core] [dist_file]` | Synthetic workload: per-operation latency for add, cancel and match, with cycles, instructions, branch misses and cache misses per op. Compared with a `std::map` book. |
 | `./build/bench_replay <capture.txt> [core] [dist_file]` | Replays a captured Binance depth feed as add, cancel and match operations. |
-| `./build/bench_queue` | Throughput and one-way latency of the SPSC queue, an unpadded copy (false sharing), a mutex queue and the MPSC queue. |
+| `./build/bench_queue [items] [samples]` | Throughput, one-way and round-trip latency of the SPSC and MPSC queues against an unpadded copy (false sharing), mutex baselines and Boost.Lockfree (when installed). See Lock-free queues below. |
 | `./build/bench_engine [ops] [ops_per_sec]` | Round trip through both queues and the engine thread. |
 
 Real data replay, 5 minutes of BTCUSDT depth and trades (about 125k timed operations), AMD Ryzen 5 220 laptop, one pinned core:
@@ -54,6 +54,51 @@ go run ./cmd/capture -symbol btcusdt -dur 5m -out cpp/data/btcusdt.txt
 ```
 
 `perf` counters need `perf_event_paranoid` of 2 or lower; otherwise the benchmark prints `perf unavailable`.
+
+### Lock-free queues
+
+`SpscQueue` (one producer, one consumer) and `MpscQueue` (several producers, one consumer) are bounded rings of trivially copyable items with a power-of-two capacity, so a slot index is a mask, not a division. Indices run freely and are never reset.
+
+Design:
+
+- SPSC: the tail is written only by the producer and the head only by the consumer, each on its own 64-byte cache line. The writer publishes its index with a release store after writing (or reading) the slot, and the other side loads it with acquire, which is what makes the slot contents visible. Each side reads its own index relaxed. Each side also keeps a plain copy of the other side's index on its own line and reloads the shared one only when the queue looks full or empty, so in steady state the index lines are not passed back and forth on every item.
+- MPSC: Dmitry Vyukov's bounded queue with one consumer. Each slot holds a sequence number. A producer claims a position with a relaxed CAS on the shared enqueue index (the CAS only decides which producer gets the slot), writes the value, and publishes it with a release store of the slot's sequence; the consumer acquires that sequence before reading the value. The consumer is the only writer of the dequeue index, so it reads it relaxed. It is not lock-free in the strict sense: a producer descheduled between its CAS and its publish holds up the consumer at that slot until it runs again.
+
+Tests (`tests/spsc_queue_test.cpp`, `tests/mpsc_queue_test.cpp`): besides FIFO, full and empty cases, a stress test pushes 50 million items through each queue (SPSC: one producer and one consumer; MPSC: four producers). Each item carries a check word derived from its sequence number, and the consumer checks that every item arrives exactly once, in order (per producer for the MPSC queue), with a valid check word. `LOB_STRESS_ITEMS` changes the count.
+
+The whole suite passes under ThreadSanitizer and under AddressSanitizer + UndefinedBehaviorSanitizer, including the full 50 million item stress tests. TSan reported no warnings.
+
+```bash
+cmake -B build-tsan -DLOB_TSAN=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build-tsan -j4 --target lob_tests
+./build-tsan/lob_tests                              # ThreadSanitizer
+cmake -B build-asan -DLOB_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug && cmake --build build-asan -j4 --target lob_tests
+./build-asan/lob_tests                              # ASan + UBSan
+```
+
+`bench_queue` pins the consumer to core 2 and producers to cores 4, 6, 8, 10 (separate physical cores, no SMT siblings), with 1024-slot queues of 8-byte items. Throughput is 20 million items through the queue, timed on the consumer. One-way latency: the producer writes an `rdtsc` stamp into the item, pushes it, and waits about 600 ns before the next one so the queue is empty; the consumer subtracts the stamp from its own `rdtsc` on pop (the TSC on this CPU is invariant, and like the repo's earlier one-way numbers this assumes it is synchronized across cores). Round trip: the stamp goes to an echo thread on one queue and comes back on a second queue of the same type, read against the same core's clock. 100,000 samples each. Lock-free queues spin on a full or empty queue; the condvar queue sleeps.
+
+Results: median of 5 consecutive runs, AMD Ryzen 5 220 (6 cores, 12 threads, Zen 4), g++ 16.2 `-O3 -march=native`, Boost 1.92, Linux 7.3, laptop on battery with the `amd-pstate-epp` driver in `balance_power` (no fixed frequency). The benchmark does one untimed warm-up pass first: without it the first row's one-way p99.9 came out 2 to 6 times higher than a repeat of the same row in the same process (the cause was not pinned down).
+
+| Queue | Producers | Throughput (M items/s) | One-way p50 / p99 / p99.9 (ns) | Round trip p50 / p99 / p99.9 (ns) |
+|---|---|---|---|---|
+| `SpscQueue` | 1 | 332 | 110 / 351 / 1,383 | 200 / 641 / 3,116 |
+| unpadded SPSC (same ring, no padding or cached indices) | 1 | 151 | 120 / 321 / 1,373 | 210 / 451 / 2,996 |
+| Boost `lockfree::spsc_queue` | 1 | 148 | 120 / 321 / 1,282 | 210 / 461 / 3,687 |
+| mutex + `std::deque`, spinning | 1 | 13.7 | 601 / 5,220 / 13,255 | 1,583 / 6,182 / 13,486 |
+| mutex + condvar `std::queue` | 1 | 9.5 | 1,793 / 6,593 / 25,058 | 8,246 / 16,782 / 34,295 |
+| `MpscQueue` | 1 | 143 | 70 / 180 / 1,182 | 140 / 281 / 751 |
+| Boost `lockfree::queue` (MPMC) | 1 | 5.0 | 160 / 521 / 1,583 | 361 / 812 / 3,787 |
+| `MpscQueue` | 4 | 14.0 | | |
+| mutex + `std::deque`, spinning | 4 | 5.9 | | |
+| mutex + condvar `std::queue` | 4 | 4.7 | | |
+| Boost `lockfree::queue` (MPMC) | 4 | 3.6 | | |
+
+What the numbers say:
+
+- Throughput is the stable part. The padded SPSC queue with cached indices moves about 2.2 times the items per second of the same ring without them, and of Boost's `spsc_queue`, and 24 to 35 times the mutex queues. Across the 5 runs it ranged from 236 to 348 M items/s.
+- One-way p50 of an idle SPSC queue is 110 ns, about the same as Boost's. The MPSC queue is lower, 70 ns. The likely reason: its consumer spins on the slot's sequence number, which shares a cache line with the value, so one line moves per item; an idle SPSC consumer fetches the tail line and then the slot line. Under load the SPSC queue's cached indices win, hence its higher throughput.
+- p99 and p99.9 move a lot between runs on this machine (the SPSC one-way p99.9 ranged from 0.75 to 2.8 µs), so read them as rough upper bounds, not as a ranking.
+- With four producers all CAS the same enqueue index, so that line bounces between cores: 14.0 M items/s in total, against 5.9 for the spinning mutex queue and 4.7 for the condvar queue.
 
 ## ITCH 5.0 feed handler (`cpp/include/itch/`, `cpp/tools/`)
 
@@ -93,6 +138,30 @@ NASDAQ sample day 12302019 (8.25 GB uncompressed), same machine and flags as bel
 | File | Messages | Throughput | Mean | p50 | p99 | p99.9 | Peak RSS |
 |---|---|---|---|---|---|---|---|
 | 12302019.NASDAQ_ITCH50 | 268.7 M | 4.99 M msgs/s (200.3 ns/msg) | 257 ns | 190 ns | 853 ns | 2,267 ns | 3,506 MiB (includes mmap'd file pages and the plan scan; with books alive: 870 MiB anon, 2,515 MiB file-backed) |
+
+### Two-thread pipeline (`--pipeline`)
+
+`include/itch/pipeline.hpp`: a reader thread frames and decodes each message and pushes the decoded struct (one 64-byte cache line, holding pointers into the mmap'd file for the symbol and MPID) through a 1024-slot `SpscQueue` to the book builder on the calling thread. The builder gets the same calls in the same order as in the single-threaded replay. `itch_replay --pipeline` times it after the single-threaded passes and exits non-zero unless the two produce identical stats. `tests/itch_book_test.cpp` checks the same on a synthetic stream, with an 8-slot queue so the full and empty paths run constantly, and checks that a truncated file stops both paths at the same byte.
+
+```bash
+./build/itch_replay ../data/itch/12302019.NASDAQ_ITCH50 --no-latency --passes 3 --pipeline --core 2 --reader-core 4
+```
+
+Full NASDAQ day 12302019, book builder on core 2, reader on core 4 (separate physical cores), best of 3 passes each, two separate runs on the same laptop on battery:
+
+| Run | Single thread | Pipeline | Pipeline / single |
+|---|---|---|---|
+| 1 | 4.25 M msgs/s (235.2 ns/msg) | 4.06 M msgs/s (246.1 ns/msg) | 0.96x |
+| 2 | 4.78 M msgs/s (209.2 ns/msg) | 4.54 M msgs/s (220.1 ns/msg) | 0.95x |
+
+Both modes produced identical results in both runs: 268,744,780 messages with the same count per type, 711,223,674 executed shares, 29,134,677 best bid/ask changes, zero anomalies and zero live orders at the end. Single-thread throughput here is below the 4.99 M msgs/s above, and differs between the two runs; the earlier figure was taken under different power and page-cache conditions. Only 1.1 to 1.5 GB of the 8.25 GB file was still resident at the end of these runs, so every pass also read from disk, in both modes.
+
+The pipeline is about 5% slower. Two measurements on the same file (taken with a small separate program, not part of the repo) explain most of it:
+
+- Decoding alone (`Reader` with an empty handler) costs 27 ns per message, about 12% of the single-threaded time. The book update is the rest, and it stays on one thread, so splitting off the decoder can save at most that 12%.
+- Decode plus the queue hop with no book work runs at 94 ns per message, about 10.6 M msgs/s. Each message is a full cache line written on one core and read on another, so the book thread likely takes a cross-core cache miss per message, where the single-threaded replay reads the file sequentially and the hardware prefetcher hides most of that latency. On this machine the hop costs more than the decoding it removes.
+
+A split like this pays off only when the work moved to the other thread costs more than one cache-line transfer per message.
 
 ### Synthetic benchmark (not market data)
 
