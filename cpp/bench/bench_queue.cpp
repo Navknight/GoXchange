@@ -277,6 +277,11 @@ int main(int argc, char **argv) {
               "round trip ns");
   std::printf("%-26s %3s %9s  %7s %7s %8s  %7s %7s %8s\n", "queue", "P",
               "Mops/s", "p50", "p99", "p99.9", "p50", "p99", "p99.9");
+  // Untimed warm-up: without it the first row's one-way p99.9 was 2 to 6x
+  // higher than a repeat of the same row in the same process.
+  throughput<SpscQueue<T, kCap>>(total, 1);
+  latency<SpscQueue<T, kCap>>(samples);
+  roundTrip<SpscQueue<T, kCap>>(samples);
   run<SpscQueue<T, kCap>>("SpscQueue", total, samples);
   run<UnpaddedSpsc<T, kCap>>("unpadded spsc", total, samples);
   run<MutexQueue<T, kCap>>("mutex+deque (spin)", total, samples);
