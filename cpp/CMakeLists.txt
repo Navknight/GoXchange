@@ -56,6 +56,18 @@ target_link_libraries(lob_tests PRIVATE lob_support GTest::gtest_main)
 include(GoogleTest)
 gtest_discover_tests(lob_tests DISCOVERY_TIMEOUT 60)
 
+# Order-entry gateway (include/gw/). GW_BUG compiles in one of three
+# deliberate bugs, to check that the tests catch each (tools/gw_bugs.sh).
+set(GW_BUG 0 CACHE STRING "Inject gateway bug 1, 2 or 3 (0 = none)")
+add_library(gw INTERFACE)
+target_link_libraries(gw INTERFACE lob)
+target_compile_definitions(gw INTERFACE GW_BUG=${GW_BUG})
+
+add_executable(gw_tests
+  tests/gw_protocol_test.cpp)
+target_link_libraries(gw_tests PRIVATE gw GTest::gtest_main)
+gtest_discover_tests(gw_tests DISCOVERY_TIMEOUT 60)
+
 add_executable(bench_book bench/bench_book.cpp)
 target_link_libraries(bench_book PRIVATE lob_support)
 
