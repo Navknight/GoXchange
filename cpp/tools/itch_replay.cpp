@@ -20,6 +20,7 @@
 
 #include "itch/book_builder.hpp"
 #include "itch/itch.hpp"
+#include "itch/mapped_file.hpp"
 #include "itch/pipeline.hpp"
 #include "lob/engine.hpp" // pinThisThread
 #include "perf_counters.hpp"
@@ -33,11 +34,7 @@
 #include <memory>
 #include <string>
 
-#include <fcntl.h>
-#include <sys/mman.h>
 #include <sys/resource.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace {
 
@@ -67,40 +64,6 @@ void usage() {
                "thread + book thread)\n"
                "  --reader-core R pin the pipeline's reader to core R "
                "(default 4)\n");
-}
-
-struct Mapped {
-  const std::uint8_t *data = nullptr;
-  std::size_t size = 0;
-  ~Mapped() {
-    if (data && size)
-      munmap(const_cast<std::uint8_t *>(data), size);
-  }
-};
-
-bool mapFile(const char *path, Mapped &m) {
-  const int fd = open(path, O_RDONLY);
-  if (fd < 0) {
-    std::fprintf(stderr, "cannot open %s: %s\n", path, std::strerror(errno));
-    return false;
-  }
-  struct stat st{};
-  if (fstat(fd, &st) != 0 || st.st_size == 0) {
-    std::fprintf(stderr, "%s: empty or unreadable\n", path);
-    close(fd);
-    return false;
-  }
-  void *p = mmap(nullptr, static_cast<std::size_t>(st.st_size), PROT_READ,
-                 MAP_PRIVATE, fd, 0);
-  close(fd);
-  if (p == MAP_FAILED) {
-    std::fprintf(stderr, "mmap %s: %s\n", path, std::strerror(errno));
-    return false;
-  }
-  madvise(p, static_cast<std::size_t>(st.st_size), MADV_SEQUENTIAL);
-  m.data = static_cast<const std::uint8_t *>(p);
-  m.size = static_cast<std::size_t>(st.st_size);
-  return true;
 }
 
 // Values in kB from /proc/self/status (Linux).
@@ -181,10 +144,10 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  Mapped file;
-  if (!mapFile(path, file))
+  itch::Mapped file;
+  if (!itch::mapFile(path, file))
     return 1;
-  if (file.size >= 2 && file.data[0] == 0x1f && file.data[1] == 0x8b) {
+  if (itch::isGzip(file)) {
     std::fprintf(stderr, "%s is gzip-compressed.\n\n%s", path, kGunzipHint);
     return 2;
   }
