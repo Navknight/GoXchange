@@ -174,3 +174,58 @@ A split like this pays off only when the work moved to the other thread costs mo
 | Latency mean / p50 / p99 / p99.9 | 282 / 261 / 672 / 1,946 ns | 282 / 261 / 682 / 1,936 ns |
 | Peak RSS (incl. 616 MiB mmap'd file) | 717.7 MiB | 717.6 MiB |
 | Anon RSS, books alive | 98.3 MiB | 98.3 MiB |
+
+## Backtester (`cpp/include/bt/`, `cpp/tools/backtest.cpp`)
+
+A tick-level backtester for passive strategies on one symbol of an ITCH file, built on the feed handler above. `docs/BACKTESTER_LEARNING.md` is a study guide: each concept (queue position, fill model, latency, inventory risk, adverse selection) in plain words, in learning order, with the code that implements it and the sources it draws on.
+
+- `bt/fill_model.hpp`: our own resting orders and their exact place in the queue. ITCH names the order behind every execution and cancel, so each market order gets a sequence number and our order's "shares ahead" goes down only when an order that was there before us leaves. We are filled when an execution reaches an order behind us with nothing left ahead, or when our side trades at a worse price than ours (our level was taken out), for the smaller of our remaining size and the executed shares. Orders are post-only.
+- `bt/backtest.hpp`: the event loop. Every message goes to `itch::BookBuilder`; for the chosen symbol, in-flight orders and cancels are delivered when their arrival time has passed, the fill model sees each change before the book applies it, and then the strategy is asked for quotes with a `View` of the book at that message. Its orders and cancels reach the exchange after a constant latency, and can be filled until a cancel lands. Mark-outs are settled at the first message after each horizon.
+- `bt/strategies.hpp`: a fixed-spread market maker whose quote centre moves against its inventory (the Avellaneda-Stoikov reservation price with the risk term folded into one constant), and an order-book imbalance strategy that joins the side with the much larger queue.
+- Tests (`tests/backtest_test.cpp`, part of `lob_tests`): hand-built event sequences for each queue and fill rule, latency deciding a fill, a cancel in flight being filled, the final mark, and an end-to-end synthetic run that must repeat exactly and whose cash and position must rebuild from the fills. The no-lookahead test runs each strategy on the full synthetic stream and on three prefixes of it: every decision and fill before the cut must be identical, so no decision can depend on a later event. A second test checks each `View` against an independently rebuilt book at that message.
+
+```bash
+cd cpp
+cmake -B build && cmake --build build -j
+./build/backtest ../data/itch/12302019.NASDAQ_ITCH50 --symbol AAPL --strategy mm --latency-us 50 --fills aapl.csv
+./build/backtest ../data/itch/12302019.NASDAQ_ITCH50 --symbol AAPL --strategy obi --threshold 0.6
+```
+
+The tool finds the symbol's locate in the stock directory, rebuilds only that book, and refuses to report if the book saw any anomaly. With the file in the page cache a run takes about 9 seconds here.
+
+### Results: NASDAQ 12302019, one day
+
+These are simulations on one recorded day with simplified fills, not live trading results. Defaults for every run: quoting window 09:35 to 15:55, 100-share orders, position limit 500 shares, latency 50 µs (except the sweep), market maker half-spread 0.5 ticks (join the touch when the spread is one tick) and skew 0.5 ticks per 100 shares held, imbalance threshold 0.6. P&L is gross (no fees, rebates or borrow), with the final position marked at the last two-sided mid of the window. Mark-outs are in cents per share, share-weighted; positive means the fill was good for us.
+
+| Symbol, strategy | Fills | Shares filled | Fill rate (shares) | P&L | P&L per share | Mark-out 0 / 1 ms / 1 s / 60 s | Max long / short, mean abs position |
+|---|---|---|---|---|---|---|---|
+| AAPL, market maker | 10,907 | 685,172 | 4.21% | -$8,966 | -1.31¢ | +0.65 / -0.71 / -1.17 / -1.35 | 565 / -542, 86.6 |
+| AAPL, imbalance | 2,812 | 187,942 | 1.96% | -$1,733 | -0.92¢ | +0.99 / -0.39 / -0.91 / -0.93 | 266 / -268, 52.6 |
+| MSFT, market maker | 3,760 | 240,528 | 4.98% | -$711 | -0.30¢ | +0.53 / -0.21 / -0.26 / -0.28 | 517 / -290, 47.5 |
+| MSFT, imbalance | 1,163 | 87,558 | 1.78% | -$212 | -0.24¢ | +0.53 / -0.22 / -0.30 / -0.22 | 357 / -196, 45.6 |
+
+Latency sweep, AAPL market maker, same day:
+
+| Latency | Shares filled | Post-only rejects | P&L | Mark-out 0 / 1 ms / 1 s | Max long |
+|---|---|---|---|---|---|
+| 0 | 691,775 | 58 | -$8,909 | +0.68 / -0.67 / -1.14 | 596 |
+| 5 µs | 694,957 | 81 | -$8,810 | +0.67 / -0.68 / -1.15 | 579 |
+| 50 µs | 685,172 | 495 | -$8,966 | +0.65 / -0.71 / -1.17 | 565 |
+| 500 µs | 704,618 | 1,914 | -$10,084 | +0.56 / -0.81 / -1.27 | 582 |
+| 5 ms | 740,285 | 5,594 | -$11,464 | +0.38 / -0.96 / -1.42 | 734 |
+
+What the numbers say:
+
+- Adverse selection dominates. Every run captures spread at the moment of the fill (positive 0 ms mark-out) and gives all of it back within a millisecond: the mid moves against the fill. Joining a one-tick queue at the back mostly gets filled when the price is about to go through that level. Both simple strategies lose money gross on this day.
+- The imbalance filter fills less and loses less per share on AAPL, and its 1 ms mark-out is about half the market maker's, but it is still negative. On MSFT the two are close.
+- More latency means more fills and worse fills: stale quotes are left in the book while the price moves, and are hit. Above 50 µs the post-only rejects also rise, because the touch moves while the order is in flight.
+- The fifo check (executions of an order behind ours while the data still had orders ahead of it) was 11 for the AAPL market maker against 10,907 fills, 178 for the MSFT market maker against 3,760: the FIFO assumption mostly holds, but not perfectly.
+- The position limit is overshot (up to 734 shares against 500) because orders already in flight still fill after the limit is reached.
+
+### Limitations
+
+- One day, two symbols, one parameter set each. Nothing here says the strategies would win or lose on another day.
+- No market impact: our orders are not in the replayed book, so the orders behind ours still trade in the data, and fills do not remove volume from anyone else. Our market maker's fills are about 13% of AAPL's displayed executed shares on NASDAQ that day, which is far too large for this assumption to be comfortable.
+- The fill rules are simplified: hidden and midpoint executions never fill us, a new order that would cross ours is not a fill, and the fill size is capped at what the data shows reaching the order behind us.
+- One constant latency for orders and cancels; market data reaches the strategy instantly. No fees, rebates, borrow, or exchange order limits. One venue (NASDAQ), so the "market" is only NASDAQ's book.
+- The market maker is not the Avellaneda-Stoikov optimal policy: it uses a fixed spread and a fixed skew constant, with no volatility estimate.
