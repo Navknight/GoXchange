@@ -72,6 +72,9 @@ add_executable(itch_replay tools/itch_replay.cpp)
 target_include_directories(itch_replay PRIVATE bench)
 target_link_libraries(itch_replay PRIVATE lob)
 
+add_executable(backtest tools/backtest.cpp)
+target_link_libraries(backtest PRIVATE lob)
+
 add_executable(itch_synth tools/itch_synth.cpp)
 target_link_libraries(itch_synth PRIVATE lob_support)
 
