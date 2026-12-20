@@ -129,6 +129,10 @@ struct Feed {
     w.begin(31, 'E', kLoc, ts);
     w.u64(ref), w.u32(qty), w.u64(ts);
   }
+  void del(Ts ts, std::uint64_t ref) {
+    w.begin(19, 'D', kLoc, ts);
+    w.u64(ref);
+  }
 };
 
 // Quotes one bid at a fixed price between `from` and `until`.
@@ -188,6 +192,22 @@ TEST(Backtest, LatencyDecidesQueuePosition) {
     EXPECT_TRUE(r.fills.empty());
     EXPECT_EQ(r.ordersAccepted, 1u);
   }
+}
+
+// The book empties at the end of the day; the position is marked at the
+// last two-sided book, not at zero.
+TEST(Backtest, FinalPositionIsMarkedAtLastTwoSidedBook) {
+  Feed f = latencyFeed(); // ends long 50 at 10000; bid 10000, ask 10100
+  f.del(4000, 1);          // ask now 10200 (ref 9): last two-sided book
+  f.del(4100, 9);
+  f.del(4200, 4);
+  FixedBid s(10000, 1000, 3500);
+  const Results r = runFeed(f, s, 1000);
+  ASSERT_EQ(r.position, 50);
+  EXPECT_EQ(r.lastBid, 10000);
+  EXPECT_EQ(r.lastAsk, 10200);
+  EXPECT_EQ(r.pnlAtMid(), 50 * (10100 - 10000));
+  EXPECT_EQ(r.pnlAtTouch(), 0);
 }
 
 TEST(Backtest, CancelInFlightCanStillBeFilled) {

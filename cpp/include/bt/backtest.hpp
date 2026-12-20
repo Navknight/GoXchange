@@ -72,7 +72,7 @@ struct Results {
   std::vector<Qty> positionAfterFill; // inventory path, one per fill
   Qty position = 0;
   std::int64_t cash = 0;   // in ITCH price units (1e-4 $) times shares
-  Price lastBid = 0, lastAsk = 0;
+  Price lastBid = 0, lastAsk = 0; // the mark: see Backtest::after()
   std::uint64_t ordersSent = 0, ordersAccepted = 0, ordersRejected = 0;
   std::uint64_t ordersFilled = 0; // accepted orders with at least one fill
   std::uint64_t cancelsSent = 0;
@@ -289,10 +289,16 @@ private:
     const itch::Bbo b = book_.bbo(cfg_.locate);
     bid_ = b.bid;
     ask_ = b.ask;
-    if (bid_ && ask_)
+    if (bid_ && ask_) {
       mid_ = bid_ + ask_;
-    res_.lastBid = bid_;
-    res_.lastAsk = ask_;
+      // The mark for the final position: the last two-sided book while we
+      // are trading. After the window, once our last order is gone, it stays
+      // put (late in the day the book thins out and finally empties).
+      if (t < cfg_.end || !fm_.orders().empty()) {
+        res_.lastBid = bid_;
+        res_.lastAsk = ask_;
+      }
+    }
     if (t < cfg_.start)
       return;
     Quotes q{};
