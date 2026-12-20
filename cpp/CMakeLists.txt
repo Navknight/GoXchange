@@ -49,7 +49,8 @@ add_executable(lob_tests
   tests/engine_test.cpp
   tests/replay_test.cpp
   tests/itch_parser_test.cpp
-  tests/itch_book_test.cpp)
+  tests/itch_book_test.cpp
+  tests/backtest_test.cpp)
 target_link_libraries(lob_tests PRIVATE lob_support GTest::gtest_main)
 
 include(GoogleTest)
