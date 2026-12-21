@@ -71,6 +71,12 @@ add_executable(gw_tests
 target_link_libraries(gw_tests PRIVATE gw lob_support GTest::gtest_main)
 gtest_discover_tests(gw_tests DISCOVERY_TIMEOUT 60)
 
+add_executable(gw_server tools/gw_server.cpp)
+target_link_libraries(gw_server PRIVATE gw)
+
+add_executable(gw_dash tools/gw_dash.cpp)
+target_link_libraries(gw_dash PRIVATE gw)
+
 add_executable(bench_book bench/bench_book.cpp)
 target_link_libraries(bench_book PRIVATE lob_support)
 
