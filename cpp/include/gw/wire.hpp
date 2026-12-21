@@ -34,7 +34,8 @@ inline void put64(std::uint8_t *p, std::uint64_t v) noexcept {
 inline void putAlpha(std::uint8_t *p, std::string_view s,
                      std::size_t width) noexcept {
   const std::size_t n = s.size() < width ? s.size() : width;
-  std::memcpy(p, s.data(), n);
+  if (n) // an empty view may hold a null pointer
+    std::memcpy(p, s.data(), n);
   std::memset(p + n, ' ', width - n);
 }
 
