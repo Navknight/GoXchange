@@ -229,3 +229,199 @@ What the numbers say:
 - The fill rules are simplified: hidden and midpoint executions never fill us, a new order that would cross ours is not a fill, and the fill size is capped at what the data shows reaching the order behind us.
 - One constant latency for orders and cancels; market data reaches the strategy instantly. No fees, rebates, borrow, or exchange order limits. One venue (NASDAQ), so the "market" is only NASDAQ's book.
 - The market maker is not the Avellaneda-Stoikov optimal policy: it uses a fixed spread and a fixed skew constant, with no volatility estimate.
+
+## Order-entry gateway (`cpp/include/gw/`, `cpp/tools/gw_*.cpp`)
+
+A TCP order-entry gateway that speaks NASDAQ's SoupBinTCP 3.00 and OUCH 5.0, runs pre-trade risk checks on every order, and uses the order book above as the exchange behind it. `docs/GATEWAY_LEARNING.md` is the study guide: the order lifecycle, OUCH messages, SoupBinTCP framing and heartbeats, sequence numbers and recovery, pre-trade risk, the kill switch and the thread layout, in plain words and in learning order, with the files that implement each and the sources each idea came from. `docs/DEMO.md` has the demo commands.
+
+- `gw/soupbin.hpp`, `gw/ouch.hpp`: framing and the OUCH codec. Fields are read and written at fixed offsets straight from the socket buffer; no allocation, no copies into intermediate structs beyond the decoded fields. Inbound Enter, Replace, Cancel, Disable/Enable Order Entry and Account Query; outbound System Event, Accepted, Replaced, Canceled, Executed, Rejected and the Disable/Enable and Account Query responses. Appendages are validated and ignored.
+- `gw/risk.hpp`: max order size, max notional, price collar against a reference price (fat finger), per-symbol and total position limits on the worst case (position plus all open orders on one side), and an order-rate token bucket. Each check has its own OUCH reject code (two gateway-local codes for the kill switch and the per-symbol limit). Accepted orders reserve their full size; cancels are never blocked.
+- `gw/session.hpp`: one account's OUCH state machine, the kill switch (cancel all resting orders, reject new ones), and a journal of every sequenced message, which is both the outbox and the replay source after a reconnect.
+- `gw/exchange.hpp`: one `lob::OrderBook` per symbol, driven by fixed-size commands, answering with fixed-size events.
+- `gw/server.hpp`: an accept thread, one pinned busy-polling thread per connected session that owns its account (no locks on the order path), and one pinned engine thread, joined by the existing `MpscQueue` (sessions to engine) and one `SpscQueue` per account (engine to session). Cancel on disconnect. Why one thread per session, and what it costs, is in the learning guide, section 7.
+- Tools: `gw_server`, `gw_dash` (ANSI terminal dashboard, interactive or a scripted demo), `gw_load` (loopback load generator), `bench_gateway` (in-process latency).
+
+```bash
+cd cpp
+cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+./build/gw_tests
+./build/gw_server &               # 127.0.0.1:15000
+./build/gw_dash --demo            # or without --demo for the interactive dashboard
+```
+
+### Tests
+
+`gw_tests` has 63 tests:
+
+- Protocol (`tests/gw_protocol_test.cpp`): every message built byte by byte from the spec's tables and compared in both directions; truncated, oversized and malformed packets and appendages; split and coalesced TCP reads.
+- Risk (`tests/gw_risk_test.cpp`): each limit exactly at its value (accepted) and one unit past it (rejected), on both sides; the token bucket's burst, refill and cap. A property test sends 2 million random orders, replaces and cancels from two accounts on three symbols, with the kill switch toggled every ~2,000 steps, and checks from the gateway's answers alone that no accepted order ever breached a limit, that every risk reject code occurred, and that the kill switch left no live order.
+- Session (`tests/gw_session_test.cpp`): the order lifecycle, replace and cancel rules, resends, the kill switch, the journal.
+- End to end (`tests/gw_e2e_test.cpp`): real loopback TCP against a running gateway: login and rejects, trading, risk rejects over the wire, both kill switches, a malformed packet dropping the client, reconnect and replay from a chosen sequence number, heartbeats and idle timeout, and 20,000 orders in flight.
+
+All 63 pass in a Release build, under AddressSanitizer + UndefinedBehaviorSanitizer (`-DLOB_SANITIZE=ON`) and under ThreadSanitizer (`-DLOB_TSAN=ON`), with no sanitizer reports. UBSan found one real bug on the way (a null pointer passed to `memcpy` for an empty field), fixed in the commit that added the gateway.
+
+Three bugs can be compiled in with `-DGW_BUG=N` to check that the tests would notice them. `tools/gw_bugs.sh` builds each and lists the failing tests (property test at 200,000 steps):
+
+```
+bug 1: caught by 4 test(s):
+  Risk.FailedCheckChangesNothing
+  Risk.FillsAndReleasesMoveExposure
+  Risk.SymbolPositionBoundaryBothSides
+  Risk.TotalPositionBoundary
+bug 2: caught by 6 test(s):
+  Gateway.GlobalKillSwitch
+  Gateway.KillSwitchPullsRestingOrders
+  Gateway.ReconnectReplaysWhatWasMissed
+  RiskProperty.NoAcceptedOrderEverBreachesALimit
+  Session.GlobalKillOverridesEnable
+  Session.KillSwitchCancelsRestingAndBlocksNew
+bug 3: caught by 3 test(s):
+  RiskProperty.NoAcceptedOrderEverBreachesALimit
+  TokenBucket.BurstThenRefill
+  TokenBucket.LongIdleCapsAtBurst
+```
+
+1. The per-symbol position check uses `>=` instead of `>`, rejecting an order that lands exactly on the limit.
+2. The kill switch blocks new orders but returns before canceling resting ones.
+3. The token bucket adds tokens without moving its clock forward, so every call refills again and the rate limit lets too much through.
+
+### Benchmarks
+
+Machine: AMD Ryzen 5 220 (Zen 4, 6 cores / 12 threads, 16 MiB L3) laptop on AC power, Linux 7.3, `amd-pstate-epp` with the `balance_performance` preference (no frequency pinning), g++ 16.2 `-O3 -march=native`. Threads pinned to separate physical cores (2, 4, 6, 8). Each number is one run; reruns moved the in-process p50 of an enter between 180 and 240 ns.
+
+Gateway-internal latency (`./build/bench_gateway 1000000 2 4`): one sample is a SoupBinTCP packet already in a buffer, through framing, OUCH decode, risk, the order book and OUCH encode into the journal, to a framed SoupBinTCP packet in the send buffer. No system calls are timed. Each order is a passive 100-share bid that rests (book insert), followed by a cancel; 2,000 resting offers from another account keep the book non-empty. `inline` runs session and engine on one thread; `threaded` uses the gateway's real layout, with an MPSC hop to the engine core and an SPSC hop back, one order in flight.
+
+| Path | p50 | p99 | p99.9 |
+|---|---|---|---|
+| inline enter, risk on | 240 ns | 972 ns | 2,084 ns |
+| inline cancel, risk on | 50 ns | 200 ns | 501 ns |
+| inline enter, risk off | 240 ns | 862 ns | 1,874 ns |
+| inline cancel, risk off | 50 ns | 180 ns | 451 ns |
+| threaded enter, risk on | 471 ns | 1,423 ns | 3,266 ns |
+| threaded cancel, risk on | 260 ns | 701 ns | 1,453 ns |
+| threaded enter, risk off | 471 ns | 1,342 ns | 2,765 ns |
+| threaded cancel, risk off | 260 ns | 671 ns | 1,272 ns |
+
+The risk checks alone (`check` then `release`, batch mean over 10 million orders) cost 4.9 ns per order. That is why risk on and risk off are indistinguishable above: the difference is below the run-to-run noise of the whole path, which is dominated by the book insert, the journal encode and, when threaded, the two cross-core queue hops (about 250 ns).
+
+Loopback (`gw_server --engine-core 4 --session-cores 6`, `gw_load --core 8`, the client also busy-polls). The round trip is Enter Order sent to Order Accepted received, measured by the client, with one order in flight; throughput is with 64 enter+cancel pairs in flight and counts inbound OUCH messages:
+
+| | Round trip p50 | p99 | p99.9 | Throughput |
+|---|---|---|---|---|
+| risk on | 10.8 µs | 18.9 µs | 35.0 µs | 230,029 msgs/s (115,015 orders/s) |
+| risk off | 10.8 µs | 17.2 µs | 31.1 µs | 227,682 msgs/s (113,841 orders/s) |
+
+This is loopback TCP on one machine: two trips through the kernel's TCP stack, no network card, no switch, no wire, no kernel bypass. It is not exchange wire latency. Most of the ~11 µs round trip is the kernel, not the gateway (compare the in-process numbers). The client makes one `send` system call per message (the gateway already writes each batch of answers with one call), and the throughput run is bound by system calls; batching the client's writes would raise it, and was not done.
+
+### Demo
+
+`docs/DEMO.md` has the commands. This is a real run of `./build/gw_dash --demo --plain` against a fresh `./build/gw_server` with default limits (max 5,000 shares, $500k notional, 5% collar, 10,000 shares per symbol, 25,000 total, 50 orders/s with a burst of 20). Repetitive lines are elided where marked with `...`.
+
+```
+
+[  0.002] == 1. liquidity: the maker offers 10,000 AAPL at the reference + 5c
+[  0.002] MAKER  -> offers 4 x 2500 AAPL @ 190.05
+
+[  0.479] == 2. normal flow: buy, rest a bid, move it with a replace
+[  0.479] TRADER -> enter #1 BUY 500 AAPL @ 190.05
+[  0.479] TRADER <- accepted #1 (order ref 5)
+[  0.479] MAKER  <- executed 500 @ 190.05
+[  0.479] TRADER <- executed #1 500 @ 190.05 (removed liquidity)
+[  0.917] TRADER -> enter #2 BUY 1000 AAPL @ 190.10
+[  0.917] TRADER <- accepted #2 (order ref 6)
+[  0.917] MAKER  <- executed 1000 @ 190.05
+[  0.917] TRADER <- executed #2 1000 @ 190.05 (removed liquidity)
+[  1.355] TRADER -> enter #3 BUY 300 AAPL @ 189.50
+[  1.355] TRADER <- accepted #3 (order ref 7)
+[  1.794] TRADER -> replace #3 with #4 300 @ 189.60
+[  1.794] TRADER <- replaced #3 by #4, 300 open @ 189.60
+
+[  2.232] == 3. fat fingers: price, size and notional limits
+[  2.232] TRADER -> enter #5 BUY 100 AAPL @ 247.00
+[  2.232] TRADER <- REJECTED #5: fat finger (price collar) (0x0026)
+[  2.670] TRADER -> enter #6 BUY 8000 AAPL @ 190.05
+[  2.670] TRADER <- REJECTED #6: max order size (0x0031)
+[  3.109] TRADER -> enter #7 BUY 2700 AAPL @ 190.05
+[  3.109] TRADER <- REJECTED #7: max notional (0x0030)
+
+[  3.547] == 4. rate burst: 30 orders at once against a bucket of 20
+[  4.047] TRADER -> enter #8 BUY 10 MSFT @ 419.00
+[  4.047] TRADER -> enter #9 BUY 10 MSFT @ 418.95
+    ... 27 more like these ...
+[  4.047] TRADER -> enter #37 BUY 10 MSFT @ 417.55
+[  4.047] TRADER <- accepted #8 (order ref 9)
+[  4.047] TRADER <- accepted #9 (order ref 10)
+    ... 17 more like these ...
+[  4.047] TRADER <- accepted #27 (order ref 28)
+[  4.047] TRADER <- REJECTED #28: order rate limit (0x0029)
+[  4.047] TRADER <- REJECTED #29: order rate limit (0x0029)
+    ... 7 more like these ...
+[  4.048] TRADER <- REJECTED #37: order rate limit (0x0029)
+
+[  4.486] == 5. position limit: keep buying AAPL until the gateway says no
+[  4.486] TRADER -> enter #38 BUY 2500 AAPL @ 190.05
+[  4.486] TRADER <- accepted #38 (order ref 29)
+[  4.486] MAKER  <- executed 1000 @ 190.05
+[  4.486] MAKER  <- executed 1500 @ 190.05
+[  4.486] TRADER <- executed #38 1000 @ 190.05 (removed liquidity)
+[  4.486] TRADER <- executed #38 1500 @ 190.05 (removed liquidity)
+[  4.924] TRADER -> enter #39 BUY 2500 AAPL @ 190.05
+[  4.924] TRADER <- accepted #39 (order ref 30)
+[  4.924] MAKER  <- executed 1000 @ 190.05
+[  4.924] MAKER  <- executed 1500 @ 190.05
+[  4.924] TRADER <- executed #39 1000 @ 190.05 (removed liquidity)
+[  4.924] TRADER <- executed #39 1500 @ 190.05 (removed liquidity)
+[  5.363] TRADER -> enter #40 BUY 2500 AAPL @ 190.05
+[  5.363] MAKER  <- executed 1000 @ 190.05
+[  5.363] MAKER  <- executed 1500 @ 190.05
+[  5.363] TRADER <- accepted #40 (order ref 31)
+[  5.363] TRADER <- executed #40 1000 @ 190.05 (removed liquidity)
+[  5.363] TRADER <- executed #40 1500 @ 190.05 (removed liquidity)
+[  5.801] TRADER -> enter #41 BUY 2500 AAPL @ 190.05
+[  5.801] TRADER <- REJECTED #41: symbol position limit (0x0102)
+
+[  6.239] == 6. kill switch: cancel everything, block new orders, re-enable
+[  6.239] TRADER -> KILL SWITCH (disable order entry)
+[  6.240] TRADER <- order entry disabled: kill switch on
+[  6.240] TRADER <- canceled #4 300 shares (reason U)
+[  6.240] TRADER <- canceled #8 10 shares (reason U)
+[  6.240] TRADER <- canceled #9 10 shares (reason U)
+    ... 17 more like these ...
+[  6.240] TRADER <- canceled #27 10 shares (reason U)
+[  6.678] TRADER -> enter #43 BUY 100 AAPL @ 190.00
+[  6.678] TRADER <- REJECTED #43: kill switch (0x0101)
+[  7.116] TRADER -> enable order entry
+[  7.116] TRADER <- order entry enabled
+[  7.555] TRADER -> enter #45 SELL 100 AAPL @ 189.95
+[  7.555] TRADER <- accepted #45 (order ref 32)
+
+final: sent 43, accepted 28, rejected 15, fills 8 (9000 shares), canceled 21
+  AAPL  position   9000 / limit 10000
+  MSFT  position      0 / limit 10000
+  NVDA  position      0 / limit 10000
+rejects by reason:
+  0x0026 fat finger (price collar)    1
+  0x0029 order rate limit             10
+  0x0030 max notional                 1
+  0x0031 max order size               1
+  0x0101 kill switch                  1
+  0x0102 symbol position limit        1
+```
+
+### Compared with the projects studied
+
+These are the public projects read for design ideas (licences and what was taken are in the learning guide). Each is judged from its README and headers, not by running it.
+
+- ArkaKhorchidian's [Pre-Trade-Risk-Gateway](https://github.com/ArkaKhorchidian/Pre-Trade-Risk-Gateway) and [OUCH-Order-Entry-Client-Simulator](https://github.com/ArkaKhorchidian/OUCH-Order-Entry-Client-Simulator), plus a FIX parser and router: they cover FIX 4.2, which this project does not speak at all, and an automatic kill switch on reject storms, which this one does not have. This project puts risk and OUCH in one gateway in front of a real matching engine, with replay after reconnect, a kill switch that cancels resting orders, and a property test over the risk limits.
+- [OptiTrade-Engine](https://github.com/Harsh-ryUk/OptiTrade-Engine): covers ITCH plus OUCH 4.2, fuzz targets for its decoders, and a risk-reducing exemption. This project targets OUCH 5.0 with SoupBinTCP framing, sessions and recovery over real TCP, and has no fuzzer (the property test and the malformed-frame tests are the substitute).
+- [hft-subsystems-public](https://github.com/sushantpadha/hft-subsystems-public): a wider system (separate entry gateway, sequencer and exit gateway processes, and a firm-side risk gateway whose reference price follows the live best bid and offer). This project is one process with a static reference price, but its protocol layer follows the NASDAQ specs byte for byte and it measures its own latency.
+
+### Limitations
+
+- Reference prices for the collar are static values from the config, not the live book or a feed.
+- One process, one machine. Busy-polling uses a full core per connected session, so the design suits a few sessions, not hundreds.
+- OUCH subset: no Modify (`M`), Mass Cancel or appendage options (minimum quantity, max floor, and so on are validated and ignored). Replace keeps book priority when it only reduces size at the same price (that is the existing book's behaviour) and ignores a change of time in force to IOC. One replace in flight per order; a second gets "Replace Not Allowed".
+- Positions are tracked per account in the gateway only; there is no clearing, no buying-power or credit check beyond notional per order, and no risk-reducing exemption (an order that would only shrink a position is still checked against the position limit).
+- The journal is a bounded ring: a client that reconnects asking for a message that has already been overwritten is rejected rather than replayed. A login asking for a sequence number beyond the next one is rejected too. One connection per account; a second login is rejected while the first is connected.
+- Cancel on disconnect is always on.
+- The benchmark numbers are from one laptop without frequency pinning, and loopback is not a network.
