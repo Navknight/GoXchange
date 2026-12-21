@@ -64,8 +64,10 @@ target_link_libraries(gw INTERFACE lob)
 target_compile_definitions(gw INTERFACE GW_BUG=${GW_BUG})
 
 add_executable(gw_tests
-  tests/gw_protocol_test.cpp)
-target_link_libraries(gw_tests PRIVATE gw GTest::gtest_main)
+  tests/gw_protocol_test.cpp
+  tests/gw_risk_test.cpp
+  tests/gw_session_test.cpp)
+target_link_libraries(gw_tests PRIVATE gw lob_support GTest::gtest_main)
 gtest_discover_tests(gw_tests DISCOVERY_TIMEOUT 60)
 
 add_executable(bench_book bench/bench_book.cpp)
