@@ -190,6 +190,17 @@ TEST(Session, UserRefNumMustIncrease) {
   EXPECT_EQ(ex.accounts[T]->stats().ignored, 2u);
 }
 
+TEST(Session, AccountQueryGivesTheNextUserRefNum) {
+  Inline ex = make();
+  ex.enter(T, 41, 'B', 100, "AAPL", P);
+  ex.responses(T);
+  std::uint8_t b[4];
+  ex.message(T, b, ouch::encodeAccountQuery(b));
+  const auto t = ex.responses(T);
+  ASSERT_EQ(types(t), "Q");
+  EXPECT_EQ(t[0].userRef, 42u);
+}
+
 TEST(Session, ValidationRejectCodes) {
   Inline ex = make();
   std::uint32_t ref = 1;

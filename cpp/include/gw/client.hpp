@@ -96,6 +96,20 @@ public:
     return true;
   }
 
+  // OUCH Account Query: the next UserRefNum the gateway will accept, or 0.
+  // Call right after login, before sending orders; other messages read
+  // while waiting are dropped.
+  std::uint32_t nextUserRef(int timeoutMs = 2000) {
+    std::uint8_t b[4];
+    if (!send(b, ouch::encodeAccountQuery(b)))
+      return 0;
+    ouch::Response r;
+    while (next(r, timeoutMs))
+      if (r.type == 'Q')
+        return r.userRef;
+    return 0;
+  }
+
   bool logout() {
     std::uint8_t b[3];
     return sendRaw(b, soup::writePacket(b, soup::type::LogoutRequest, nullptr, 0));
@@ -143,6 +157,9 @@ public:
     len_ = off_ = 0;
   }
 
+  // Spin on the socket instead of sleeping in poll(): no wake-up latency,
+  // one core at 100%.
+  void setBusyPoll(bool on) noexcept { busy_ = on; }
   bool connected() const noexcept { return fd_ >= 0; }
   char loginReject() const noexcept { return reject_; }
   std::uint64_t nextSeq() const noexcept { return nextSeq_; }
@@ -186,7 +203,7 @@ private:
                             deadline - clock::now())
                             .count();
       pollfd pf{fd_, POLLIN, 0};
-      const int wait = left <= 0 ? 0 : static_cast<int>(left < 250 ? left : 250);
+      const int wait = busy_ || left <= 0 ? 0 : static_cast<int>(left < 250 ? left : 250);
       if (::poll(&pf, 1, wait) <= 0) {
         if (left <= 0)
           return false;
@@ -207,6 +224,7 @@ private:
   std::uint64_t nextSeq_ = 0;
   std::string session_;
   char reject_ = 0;
+  bool busy_ = false;
   clock::time_point lastSend_ = clock::now();
 };
 

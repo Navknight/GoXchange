@@ -14,9 +14,9 @@
 // virtual calls; the handler is a template parameter.
 //
 // Supported here: inbound O Enter Order, U Replace, X Cancel, D Disable Order
-// Entry, E Enable Order Entry; outbound S System Event, A Accepted,
-// U Replaced, C Canceled, E Executed, J Rejected, G and K (the Disable and
-// Enable responses). Optional appendage fields are checked for structure and
+// Entry, E Enable Order Entry, Q Account Query; outbound S System Event,
+// A Accepted, U Replaced, C Canceled, E Executed, J Rejected, G and K (the
+// Disable and Enable responses), Q Account Query Response. Optional appendage fields are checked for structure and
 // otherwise ignored.
 
 #include "gw/wire.hpp"
@@ -41,6 +41,8 @@ inline constexpr std::size_t Canceled = 18; // appendage optional, omitted
 inline constexpr std::size_t Executed = 36;
 inline constexpr std::size_t Rejected = 29; // appendage optional, omitted
 inline constexpr std::size_t ToggleResponse = 19; // G and K
+inline constexpr std::size_t AccountQuery = 1;      // appendage optional
+inline constexpr std::size_t QueryResponse = 13;    // appendage optional, omitted
 inline constexpr std::size_t MaxInbound = 1024;   // fixed part + appendage
 inline constexpr std::size_t MaxOutbound = Replaced;
 } // namespace len
@@ -150,7 +152,7 @@ inline Decode appendage(const std::uint8_t *m, std::size_t n,
 } // namespace detail
 
 // Decodes one client message. The handler implements onEnter, onReplace,
-// onCancel and onToggle; Unknown types are reported, not passed on.
+// onCancel, onToggle and onQuery; Unknown types are reported, not passed on.
 template <typename H>
 Decode decodeInbound(const std::uint8_t *m, std::size_t n, H &h) {
   using detail::appendage;
@@ -194,6 +196,12 @@ Decode decodeInbound(const std::uint8_t *m, std::size_t n, H &h) {
         OrderEntryToggle{static_cast<char>(m[0]), be32(m + 1), chars(m + 5)});
     return Decode::Ok;
   }
+  case 'Q':
+    if (n > len::AccountQuery)
+      if (const Decode d = appendage(m, n, 1); d != Decode::Ok)
+        return d;
+    h.onQuery();
+    return Decode::Ok;
   default:
     return Decode::Unknown;
   }
@@ -336,6 +344,14 @@ inline std::size_t encodeToggleResponse(std::uint8_t *o, char type,
   return len::ToggleResponse;
 }
 
+inline std::size_t encodeQueryResponse(std::uint8_t *o, std::uint64_t ts,
+                                       std::uint32_t nextUserRef) noexcept {
+  o[0] = 'Q';
+  put64(o + 1, ts);
+  put32(o + 9, nextUserRef);
+  return len::QueryResponse;
+}
+
 // ---- client side: encode requests, decode responses ------------------------
 
 struct NewOrder {
@@ -388,6 +404,11 @@ inline std::size_t encodeCancelOrder(std::uint8_t *o, std::uint32_t userRef,
   put32(o + 1, userRef);
   put32(o + 5, intendedSize);
   return len::CancelOrder;
+}
+
+inline std::size_t encodeAccountQuery(std::uint8_t *o) noexcept {
+  o[0] = 'Q';
+  return len::AccountQuery;
 }
 
 inline std::size_t encodeToggle(std::uint8_t *o, char type,
@@ -482,6 +503,12 @@ inline bool decodeOutbound(const std::uint8_t *m, std::size_t n,
     r.ts = be64(m + 1);
     r.userRef = be32(m + 9);
     r.rejectCode = be16(m + 13);
+    return true;
+  case 'Q':
+    if (!need(len::QueryResponse))
+      return false;
+    r.ts = be64(m + 1);
+    r.userRef = be32(m + 9); // the next UserRefNum the account accepts
     return true;
   case 'G':
   case 'K':

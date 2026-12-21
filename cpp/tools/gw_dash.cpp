@@ -57,7 +57,11 @@ public:
                    port);
       return false;
     }
-    return true;
+    // UserRefNums must keep increasing across sessions of an account: ask
+    // the gateway where each account is.
+    nextRef_ = trader_.nextUserRef();
+    makerRef_ = maker_.nextUserRef();
+    return nextRef_ && makerRef_;
   }
 
   // ---- actions ---------------------------------------------------------------
@@ -208,7 +212,6 @@ public:
       std::printf("  0x%04X %-28s %llu\n", code, gw::rejectName(code), n);
   }
 
-  void setRefBase(std::uint32_t base) { nextRef_ = makerRef_ = base; }
   int sym_ = 0;
   bool demo_ = false;
   const gw::GatewayConfig &config() const { return cfg_; }
@@ -339,17 +342,6 @@ private:
   Clock::time_point start_;
 };
 
-// A new session starts its UserRefNums at 1, but a gateway that has already
-// seen this account remembers the last one: start above what it has seen.
-// (The client logs in asking only for new messages, so it cannot read them.)
-std::uint32_t refBase() {
-  return static_cast<std::uint32_t>(
-      std::chrono::duration_cast<std::chrono::milliseconds>(
-          std::chrono::system_clock::now().time_since_epoch())
-          .count() %
-      1'000'000'000ull);
-}
-
 // Shows the answers as they arrive, then waits so a viewer can follow.
 void pause(Dashboard &d, int ms) {
   d.drain();
@@ -478,7 +470,6 @@ int main(int argc, char **argv) {
   d.demo_ = demo;
   if (!d.connect(port))
     return 1;
-  d.setRefBase(refBase());
   if (demo) {
     runDemo(d, stepMs);
     d.drain(200);

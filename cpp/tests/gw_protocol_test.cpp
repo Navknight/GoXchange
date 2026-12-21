@@ -49,6 +49,8 @@ struct Capture {
   void onReplace(const ouch::ReplaceOrder &x) { replaces.push_back(x); }
   void onCancel(const ouch::CancelOrder &x) { cancels.push_back(x); }
   void onToggle(const ouch::OrderEntryToggle &x) { toggles.push_back(x); }
+  int queries = 0;
+  void onQuery() { ++queries; }
 };
 
 ouch::Decode decode(const Bytes &b, Capture &c) {
@@ -289,11 +291,22 @@ TEST(OuchInbound, MalformedAppendagesAreRejected) {
   EXPECT_TRUE(c.enters.empty());
 }
 
+TEST(OuchInbound, AccountQuery) {
+  Capture c;
+  EXPECT_EQ(decode(Bytes{'Q'}, c), ouch::Decode::Ok);
+  EXPECT_EQ(decode(Bytes{'Q', 0, 0}, c), ouch::Decode::Ok);
+  EXPECT_EQ(decode(Bytes{'Q', 0, 5}, c), ouch::Decode::BadAppendage);
+  EXPECT_EQ(c.queries, 2);
+  std::uint8_t b[16];
+  ASSERT_EQ(ouch::encodeQueryResponse(b, 7, 42), 13u);
+  EXPECT_EQ(Bytes(b, b + 13), (Bytes{'Q', 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 42}));
+}
+
 TEST(OuchInbound, UnknownAndEmpty) {
   Capture c;
-  const Bytes q{'Q', 0, 0}; // Account Query: valid OUCH, not handled here
-  EXPECT_EQ(decode(q, c), ouch::Decode::Unknown);
-  EXPECT_EQ(ouch::decodeInbound(q.data(), 0, c), ouch::Decode::Empty);
+  const Bytes m{'M', 0, 0, 0, 1, 'S', 0, 0, 0, 0, 0, 0}; // Modify: valid OUCH, not handled
+  EXPECT_EQ(decode(m, c), ouch::Decode::Unknown);
+  EXPECT_EQ(ouch::decodeInbound(m.data(), 0, c), ouch::Decode::Empty);
 }
 
 // ---- OUCH outbound -----------------------------------------------------------

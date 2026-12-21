@@ -240,6 +240,12 @@ private:
     void onReplace(const ouch::ReplaceOrder &x) { a->replace(x, now, send); }
     void onCancel(const ouch::CancelOrder &x) { a->cancel(x, send); }
     void onToggle(const ouch::OrderEntryToggle &x) { a->toggle(x, now, send); }
+    // Account Query: the next UserRefNum, so a client that lost track (a
+    // restart) can carry on without its messages being taken for resends.
+    void onQuery() {
+      a->journal_.commit(ouch::encodeQueryResponse(a->journal_.reserve(),
+                                                   a->tod(now), a->lastRef_ + 1));
+    }
   };
 
   static std::vector<std::uint64_t>
