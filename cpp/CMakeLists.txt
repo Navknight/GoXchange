@@ -77,6 +77,13 @@ target_link_libraries(gw_server PRIVATE gw)
 add_executable(gw_dash tools/gw_dash.cpp)
 target_link_libraries(gw_dash PRIVATE gw)
 
+add_executable(gw_load tools/gw_load.cpp)
+target_include_directories(gw_load PRIVATE bench)
+target_link_libraries(gw_load PRIVATE gw)
+
+add_executable(bench_gateway bench/bench_gateway.cpp)
+target_link_libraries(bench_gateway PRIVATE gw lob_support)
+
 add_executable(bench_book bench/bench_book.cpp)
 target_link_libraries(bench_book PRIVATE lob_support)
 
