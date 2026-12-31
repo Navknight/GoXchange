@@ -2,7 +2,7 @@ package engine
 
 import "testing"
 
-// handler only — no channel, no goroutine. Direct call on the book.
+// handler only; no channel, no goroutine. Direct call on the book.
 func BenchmarkHandlerOnlyResting(b *testing.B) {
 	ob := &OrderBook{symbol: "x", bids: map[int64]*PriceLevel{}, asks: map[int64]*PriceLevel{},
 		orders: map[uint64]*Order{}, bestBid: -1 << 62, bestAsk: 1 << 62}
@@ -32,7 +32,7 @@ func BenchmarkHandlerOnlyCrossing(b *testing.B) {
 	}
 }
 
-// bare channel round-trip to a select-loop goroutine — the floor cost of the design
+// bare channel round-trip to a select-loop goroutine; the floor cost of the design
 func BenchmarkChannelRoundTripFloor(b *testing.B) {
 	ch := make(chan chan struct{})
 	go func() {

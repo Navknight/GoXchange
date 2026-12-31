@@ -346,7 +346,7 @@ func TestMatch(t *testing.T) {
 			t.Fatalf("trades = %d, want 1", len(trades))
 		}
 		// The buyer was willing to pay 101 but fills at the resting order's
-		// price of 100 — that 1 tick is the price improvement.
+		// price of 100; that 1 tick is the price improvement.
 		if trades[0].Price != 100 {
 			t.Errorf("price = %d, want 100", trades[0].Price)
 		}
@@ -594,7 +594,7 @@ func TestCancelOrder(t *testing.T) {
 			t.Errorf("err = %v, want ErrNotAuthorized", err)
 		}
 
-		// The order must be untouched — a rejected cancel is not a partial cancel.
+		// The order must be untouched; a rejected cancel is not a partial cancel.
 		if ob.orders[o.ID] == nil {
 			t.Errorf("orders[%d] = nil, want the order to survive", o.ID)
 		}
@@ -712,7 +712,7 @@ func TestModifyOrder(t *testing.T) {
 			t.Errorf("err = %v, want ErrNotAuthorized", err)
 		}
 
-		// The order must be untouched — a rejected modify is not a partial modify.
+		// The order must be untouched; a rejected modify is not a partial modify.
 		if ob.orders[o.ID].Remaining != 100 {
 			t.Errorf("orders[%d].Remaining = %d, want 100 (unchanged)", o.ID, ob.orders[o.ID].Remaining)
 		}
