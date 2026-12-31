@@ -189,13 +189,6 @@ public:
 
   // Cancels every live order (kill switch, client disconnect).
   template <typename Send> void cancelAll(char reason, Send &send) {
-#if GW_BUG == 2
-    // Injected bug: the kill switch blocks new orders but leaves resting
-    // orders in the book.
-    (void)reason;
-    (void)send;
-    return;
-#endif
     for (std::uint32_t h = 0; h < cfg_.maxOrders; ++h) {
       Order &o = orders_[h];
       if (!o.live || o.cancelSent)

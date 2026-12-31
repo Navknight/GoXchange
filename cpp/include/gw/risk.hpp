@@ -141,12 +141,7 @@ private:
     if (now <= last_)
       return;
     const std::uint64_t elapsed = now - last_;
-#if GW_BUG == 3
-    // Injected bug: refill without moving the clock forward, so the same
-    // elapsed time is credited again on every call.
-#else
     last_ = now;
-#endif
     // Cap first: elapsed * rate could overflow after a long idle period.
     if (rate_ == 0)
       return;
@@ -217,13 +212,7 @@ public:
     Exposure e = sym_[o.symbol];
     (o.side == lob::Side::Buy ? e.openBuy : e.openSell) += o.extra;
     const std::int64_t worst = e.worst();
-#if GW_BUG == 1
-    // Injected bug: off by one, an order that lands exactly on the limit is
-    // rejected.
-    if (o.extra > 0 && worst >= l.maxSymbolPosition)
-#else
     if (o.extra > 0 && worst > l.maxSymbolPosition)
-#endif
       return Reject::SymbolPosition;
     const std::int64_t total = total_ - sym_[o.symbol].worst() + worst;
     if (o.extra > 0 && total > l.maxTotalPosition)
